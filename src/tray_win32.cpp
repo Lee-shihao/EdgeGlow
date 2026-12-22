@@ -338,6 +338,8 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
     case EG_CMD_RESET:
         LOG_INFO(L"User command: reset fatigue score");
         state->reset_request.store(true);
+        state->fatigue_score.store(0.0f);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         break;
     case EG_CMD_PAUSE_30:
     case EG_CMD_PAUSE_60: {
@@ -345,6 +347,7 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         g_pauseUntilTicks.store(NowTicks() + seconds);
         g_userPaused.store(true);
         state->current_state.store(AppState::PAUSED_MANUAL);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         LOG_INFO(L"User paused reminders for %lld minutes", seconds / 60);
         break;
     }
@@ -354,6 +357,7 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         if (!g_systemSuspended.load()) {
             state->current_state.store(AppState::NORMAL_WORK);
         }
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         LOG_INFO(L"User resumed reminders");
         break;
     case EG_CMD_AUTOSTART:
@@ -402,12 +406,12 @@ void Tray_OnTimer(HWND hwnd, WPARAM wParam, SharedState* state)
 
 void Tray_OnSessionChange(HWND hwnd, WPARAM wParam, SharedState* state)
 {
-    (void)hwnd;
     switch (LOWORD(wParam)) {
     case WTS_SESSION_LOCK:
         g_suspendTicks.store(NowTicks());
         g_systemSuspended.store(true);
         state->current_state.store(AppState::PAUSED_SYSTEM);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         LOG_INFO(L"Session locked: timers suspended");
         break;
     case WTS_SESSION_UNLOCK: {
@@ -420,6 +424,7 @@ void Tray_OnSessionChange(HWND hwnd, WPARAM wParam, SharedState* state)
         }
         g_systemSuspended.store(false);
         ApplyResumeState(state);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         break;
     }
     default:
@@ -429,12 +434,12 @@ void Tray_OnSessionChange(HWND hwnd, WPARAM wParam, SharedState* state)
 
 bool Tray_OnPowerBroadcast(HWND hwnd, WPARAM wParam, SharedState* state)
 {
-    (void)hwnd;
     switch (wParam) {
     case PBT_APMSUSPEND:
         g_suspendTicks.store(NowTicks());
         g_systemSuspended.store(true);
         state->current_state.store(AppState::PAUSED_SYSTEM);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         LOG_INFO(L"System suspend: timers frozen");
         return TRUE;
     case PBT_APMRESUMEAUTOMATIC: {
@@ -447,6 +452,7 @@ bool Tray_OnPowerBroadcast(HWND hwnd, WPARAM wParam, SharedState* state)
         }
         g_systemSuspended.store(false);
         ApplyResumeState(state);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         return TRUE;
     }
     default:

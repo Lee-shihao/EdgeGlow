@@ -6,6 +6,7 @@
 #include "inference.h"
 #include "logger/logger.h"
 #include "overlay_win32.h"
+#include "overlay_math.h"
 #include "resource.h"
 #include "status_window.h"
 #include "tray_win32.h"
@@ -347,20 +348,28 @@ unsigned __stdcall WorkerThread(void* parameter)
 
 void UpdateOverlayFrame()
 {
-    const float score = g_state.fatigue_score.load();
+    const float score = g_state.reset_request.load() ? 0.0f : g_state.fatigue_score.load();
     const bool preview = g_state.test_glow_active.load();
     const bool solid = g_state.test_solid_active.load();
-    bool suppressed = false;
-    bool active = solid || preview || score >= 100.0f;
+    const bool isTest = preview || solid;
+    const bool userPaused = Tray_IsUserPaused();
+    const bool systemSuspended = Tray_IsSystemSuspended();
+    const AppState currentAppState = g_state.current_state.load();
+    const bool meetingBusy = (currentAppState == AppState::PAUSED_MEETING);
+    const bool overlayVisible = Overlay_IsVisible();
+    bool fullscreenBlocked = false;
 
-    if (active && !solid && !preview && g_overlayAvailable) {
+    // Only query when hidden: once our fullscreen layered windows are visible,
+    // SHQueryUserNotificationState can report QUNS_BUSY for our own overlay and
+    // would otherwise hide it immediately in a feedback loop.
+    if (!isTest && !userPaused && !systemSuspended && !meetingBusy &&
+        !overlayVisible && score >= 100.0f && g_overlayAvailable) {
         QUERY_USER_NOTIFICATION_STATE notificationState = QUNS_NOT_PRESENT;
         if (SUCCEEDED(SHQueryUserNotificationState(&notificationState))) {
             if (notificationState == QUNS_RUNNING_D3D_FULL_SCREEN ||
                 notificationState == QUNS_PRESENTATION_MODE ||
                 notificationState == QUNS_BUSY) {
-                active = false;
-                suppressed = true;
+                fullscreenBlocked = true;
                 const ULONGLONG now = GetTickCount64();
                 if (now - g_lastFullscreenLogTick >= kFullscreenLogIntervalMs) {
                     g_lastFullscreenLogTick = now;
@@ -370,6 +379,11 @@ void UpdateOverlayFrame()
             }
         }
     }
+
+    const bool active = OverlayShouldShowReminder(score, preview, solid, userPaused,
+                                                  systemSuspended, meetingBusy,
+                                                  fullscreenBlocked);
+    const bool suppressed = fullscreenBlocked;
 
     if (!g_overlayAvailable) {
         if (g_animationTimerId != 0) {
@@ -437,6 +451,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         const RuntimeStatus runtime = static_cast<RuntimeStatus>(g_state.runtime_status.load());
         Tray_UpdateStatusText(g_state.fatigue_score.load(), AppStateText(appState),
                               runtime, IsMockBuild());
+        UpdateOverlayFrame();
         return 0;
     }
     case EG_OVERLAY_REFRESH_MESSAGE:

@@ -70,16 +70,15 @@ std::wstring BuildDiagnosticsText(SharedState* state)
     GetLocalTime(&now);
 
     unsigned long long elapsed_seconds = 0;
-    long long remaining_seconds = -1;
+    long long remaining_seconds = 0;
     if (snapshot.last_sample_tick_ms > 0) {
         const unsigned long long now_tick = GetTickCount64();
         if (now_tick >= snapshot.last_sample_tick_ms) {
             elapsed_seconds = (now_tick - snapshot.last_sample_tick_ms) / 1000ULL;
         }
         if (config->sample_interval_sec > (int)elapsed_seconds) {
-            remaining_seconds = (long long)config->sample_interval_sec - (long long)elapsed_seconds;
-        } else {
-            remaining_seconds = 0;
+            remaining_seconds = (long long)config->sample_interval_sec -
+                                (long long)elapsed_seconds;
         }
     }
 
@@ -105,12 +104,8 @@ std::wstring BuildDiagnosticsText(SharedState* state)
     AddLine(text, L"推理耗时: %.1f ms\n", snapshot.inference_ms);
     AddLine(text, L"图像平均亮度: %.1f\n", snapshot.avg_luma);
     if (snapshot.last_sample_tick_ms > 0) {
-        if (remaining_seconds >= 0) {
-            AddLine(text, L"上次采样距今: %llu 秒，下次采样约 %lld 秒后\n",
-                    elapsed_seconds, remaining_seconds);
-        } else {
-            AddLine(text, L"上次采样距今: %llu 秒\n", elapsed_seconds);
-        }
+        AddLine(text, L"上次采样距今: %llu 秒，下次采样约 %lld 秒后\n",
+                elapsed_seconds, remaining_seconds);
     } else {
         AddLine(text, L"上次采样: 尚无\n");
     }
@@ -155,11 +150,11 @@ std::wstring BuildDiagnosticsText(SharedState* state)
 
     std::wstring normalized;
     normalized.reserve(text.size() + 64);
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == L'\n' && (i == 0 || text[i - 1] != L'\r')) {
+    for (wchar_t ch : text) {
+        if (ch == L'\n') {
             normalized += L"\r\n";
         } else {
-            normalized += text[i];
+            normalized += ch;
         }
     }
     return normalized;

@@ -27,35 +27,50 @@ static int clamp_int(int value, int low, int high)
 
 static void copy_wide(wchar_t* destination, size_t capacity, const wchar_t* source)
 {
-    if (destination == NULL || capacity == 0) {
-        return;
-    }
-    wcsncpy(destination, source != NULL ? source : L"", capacity - 1);
+    wcsncpy(destination, source, capacity - 1);
     destination[capacity - 1] = L'\0';
 }
 
-static bool write_string(const wchar_t* section, const wchar_t* key, const wchar_t* value)
+static bool write_with_fallback(bool is_section, const wchar_t* section,
+                                const wchar_t* key, const wchar_t* value)
 {
-    if (WritePrivateProfileStringW(section, key, value, s_ini_path)) {
+    const BOOL result = is_section
+                            ? WritePrivateProfileSectionW(section, value, s_ini_path)
+                            : WritePrivateProfileStringW(section, key, value, s_ini_path);
+    if (result) {
         return true;
     }
 
     const DWORD first_error = GetLastError();
-    Log_Win32Error(LOG_LEVEL_WARN, L"Config WritePrivateProfileStringW", first_error);
+    Log_Win32Error(LOG_LEVEL_WARN, L"Config write failed", first_error);
 
     if (s_fallback_path[0] != L'\0' && wcscmp(s_ini_path, s_fallback_path) != 0) {
         const wchar_t* base_dir = Log_GetBaseDirectory();
-        if (base_dir != NULL && base_dir[0] != L'\0') {
+        if (base_dir[0] != L'\0') {
             (void)Log_EnsureDirectory(base_dir);
         }
-        if (WritePrivateProfileStringW(section, key, value, s_fallback_path)) {
+        const BOOL fallback_result =
+            is_section
+                ? WritePrivateProfileSectionW(section, value, s_fallback_path)
+                : WritePrivateProfileStringW(section, key, value, s_fallback_path);
+        if (fallback_result) {
             copy_wide(s_ini_path, MAX_PATH, s_fallback_path);
             LOG_WARN(L"Config write fell back to %ls", s_fallback_path);
             return true;
         }
-        Log_Win32Error(LOG_LEVEL_ERROR, L"Config WritePrivateProfileStringW(fallback)", GetLastError());
+        Log_Win32Error(LOG_LEVEL_ERROR, L"Config write fallback failed", GetLastError());
     }
     return false;
+}
+
+static bool write_string(const wchar_t* section, const wchar_t* key, const wchar_t* value)
+{
+    return write_with_fallback(false, section, key, value);
+}
+
+static bool write_section(const wchar_t* section, const wchar_t* content)
+{
+    return write_with_fallback(true, section, NULL, content);
 }
 
 static bool write_int(const wchar_t* section, const wchar_t* key, int value)
@@ -104,7 +119,7 @@ void Config_Init(void)
 
     s_fallback_path[0] = L'\0';
     const wchar_t* base_dir = Log_GetBaseDirectory();
-    if (base_dir != NULL && base_dir[0] != L'\0') {
+    if (base_dir[0] != L'\0') {
         (void)swprintf(s_fallback_path, MAX_PATH, L"%ls\\edgeglow.ini", base_dir);
     }
 
@@ -173,19 +188,19 @@ bool Config_WriteAll(void)
 {
     bool ok = true;
 
-    ok = write_int(EG_SECTION_GENERAL, L"WorkDurationSec", s_config.work_duration_sec) && ok;
-    ok = write_int(EG_SECTION_GENERAL, L"RestDurationSec", s_config.rest_duration_sec) && ok;
-    ok = write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec) && ok;
-    ok = write_int(EG_SECTION_GENERAL, L"LogLevel", s_config.log_level) && ok;
+    if (!write_int(EG_SECTION_GENERAL, L"WorkDurationSec", s_config.work_duration_sec)) ok = false;
+    if (!write_int(EG_SECTION_GENERAL, L"RestDurationSec", s_config.rest_duration_sec)) ok = false;
+    if (!write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec)) ok = false;
+    if (!write_int(EG_SECTION_GENERAL, L"LogLevel", s_config.log_level)) ok = false;
 
-    ok = write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", s_config.glow_color_rgb) && ok;
-    ok = write_int(EG_SECTION_OVERLAY, L"MinWidthPx", s_config.min_width_px) && ok;
-    ok = write_int(EG_SECTION_OVERLAY, L"MaxWidthPx", s_config.max_width_px) && ok;
-    ok = write_int(EG_SECTION_OVERLAY, L"MaxAlpha", s_config.max_alpha) && ok;
+    if (!write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", s_config.glow_color_rgb)) ok = false;
+    if (!write_int(EG_SECTION_OVERLAY, L"MinWidthPx", s_config.min_width_px)) ok = false;
+    if (!write_int(EG_SECTION_OVERLAY, L"MaxWidthPx", s_config.max_width_px)) ok = false;
+    if (!write_int(EG_SECTION_OVERLAY, L"MaxAlpha", s_config.max_alpha)) ok = false;
 
-    ok = write_int(EG_SECTION_CALIBRATION, L"HasBaseline", s_config.has_baseline ? 1 : 0) && ok;
-    ok = write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", s_config.base_shoulder_width) && ok;
-    ok = write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", s_config.base_neck_dy) && ok;
+    if (!write_int(EG_SECTION_CALIBRATION, L"HasBaseline", s_config.has_baseline ? 1 : 0)) ok = false;
+    if (!write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", s_config.base_shoulder_width)) ok = false;
+    if (!write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", s_config.base_neck_dy)) ok = false;
     return ok;
 }
 
@@ -193,16 +208,21 @@ bool Config_WriteBaseline(float shoulder_width, float neck_dy)
 {
     wchar_t shoulder_text[64];
     wchar_t neck_text[64];
+    wchar_t content[256];
+    int pos = 0;
+
     (void)swprintf(shoulder_text, 64, L"%.5f", shoulder_width);
     (void)swprintf(neck_text, 64, L"%.5f", neck_dy);
 
-    if (!write_string(EG_SECTION_CALIBRATION, L"HasBaseline", L"1")) {
-        return false;
-    }
-    if (!write_string(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", shoulder_text)) {
-        return false;
-    }
-    if (!write_string(EG_SECTION_CALIBRATION, L"BaseNeckDy", neck_text)) {
+    pos += swprintf(content + pos, 256 - pos, L"HasBaseline=1");
+    content[pos++] = L'\0';
+    pos += swprintf(content + pos, 256 - pos, L"BaseShoulderWidth=%ls", shoulder_text);
+    content[pos++] = L'\0';
+    pos += swprintf(content + pos, 256 - pos, L"BaseNeckDy=%ls", neck_text);
+    content[pos++] = L'\0';
+    content[pos] = L'\0';
+
+    if (!write_section(EG_SECTION_CALIBRATION, content)) {
         return false;
     }
 

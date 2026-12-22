@@ -31,6 +31,8 @@ add_executable(EdgeGlow WIN32
     src/config.c
     src/fatigue_fsm.c
     src/logger/logger.cpp
+    src/overlay_math.cpp
+    src/video_convert.cpp
     src/resource.rc
 )
 
@@ -118,4 +120,75 @@ if(EXISTS "${EDGEGLOW_MODEL}")
         COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:EdgeGlow>/models"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
                 "${EDGEGLOW_MODEL}" "$<TARGET_FILE_DIR:EdgeGlow>/models/movenet_lightning.onnx")
+endif()
+
+option(EDGEGLOW_BUILD_TESTS "Build EdgeGlow unit tests" ON)
+option(EDGEGLOW_ENABLE_COVERAGE "Enable gcov coverage instrumentation for unit tests" OFF)
+
+if(EDGEGLOW_BUILD_TESTS)
+    enable_testing()
+
+    add_executable(EdgeGlowTests
+        tests/test_main.cpp
+        tests/test_helpers.cpp
+        tests/test_stubs.cpp
+        tests/test_fatigue_fsm.cpp
+        tests/test_video_convert.cpp
+        tests/test_overlay_math.cpp
+        tests/test_config.cpp
+        tests/test_logger.cpp
+        tests/test_diagnostics.cpp
+        src/fatigue_fsm.c
+        src/config.c
+        src/logger/logger.cpp
+        src/diagnostics.cpp
+        src/video_convert.cpp
+        src/overlay_math.cpp
+    )
+
+    set_target_properties(EdgeGlowTests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+
+    target_include_directories(EdgeGlowTests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+    )
+
+    target_compile_definitions(EdgeGlowTests PRIVATE
+        UNICODE
+        _UNICODE
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+        _CRT_SECURE_NO_WARNINGS
+    )
+
+    if(ENABLE_ONNX_MOCK)
+        target_compile_definitions(EdgeGlowTests PRIVATE ENABLE_ONNX_MOCK=1)
+    endif()
+
+    if(MSVC)
+        target_compile_options(EdgeGlowTests PRIVATE
+            $<$<CONFIG:Debug>:/Od>
+            $<$<CONFIG:Debug>:/Zi>
+            $<$<NOT:$<CONFIG:Debug>>:/O2>
+            /W4 /permissive- /utf-8 /MP)
+    else()
+        target_compile_options(EdgeGlowTests PRIVATE
+            $<$<CONFIG:Debug>:-O0>
+            $<$<CONFIG:Debug>:-g>
+            $<$<NOT:$<CONFIG:Debug>>:-O2>
+            -Wall -Wextra -Wno-unused-parameter
+            -finput-charset=UTF-8 -fexec-charset=UTF-8)
+        target_link_options(EdgeGlowTests PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
+
+    if(EDGEGLOW_ENABLE_COVERAGE AND NOT MSVC)
+        target_compile_options(EdgeGlowTests PRIVATE --coverage -O0 -g)
+        target_link_options(EdgeGlowTests PRIVATE --coverage)
+    endif()
+
+    target_link_libraries(EdgeGlowTests PRIVATE user32 shell32)
+
+    add_test(NAME EdgeGlowTests COMMAND EdgeGlowTests)
 endif()

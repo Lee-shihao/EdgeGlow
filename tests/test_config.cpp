@@ -1,0 +1,290 @@
+#include "test_framework.h"
+
+#include "config.h"
+#include "logger/logger.h"
+#include "test_helpers.h"
+
+#include <windows.h>
+
+namespace {
+
+void ClearConfigFiles()
+{
+    DeleteDirectoryIfExists(ExeIniPath());
+    DeleteFileIfExists(ExeIniPath());
+    DeleteDirectoryIfExists(FallbackIniPath());
+    DeleteFileIfExists(FallbackIniPath());
+}
+
+} // namespace
+
+TEST_CASE(Config_DefaultsAndWriteAll)
+{
+    ClearConfigFiles();
+    Config_Init();
+    const EdgeGlowConfig* cfg = Config_Get();
+    REQUIRE(cfg != nullptr);
+    CHECK_EQ(cfg->work_duration_sec, 2700);
+    CHECK_EQ(cfg->rest_duration_sec, 180);
+    CHECK_EQ(cfg->sample_interval_sec, 8);
+    CHECK_EQ(cfg->log_level, 2);
+    CHECK_EQ(cfg->glow_color_rgb, 15412525);
+    CHECK_EQ(cfg->min_width_px, 16);
+    CHECK_EQ(cfg->max_width_px, 40);
+    CHECK_EQ(cfg->max_alpha, 175);
+    CHECK_FALSE(cfg->has_baseline);
+    CHECK_NEAR(cfg->base_shoulder_width, 0.0f, 1e-6f);
+    CHECK_NEAR(cfg->base_neck_dy, 0.0f, 1e-6f);
+    const std::wstring exeIni = ExeIniPath();
+    CHECK_WSTREQ(Config_GetIniPath(), exeIni.c_str());
+
+    CHECK_TRUE(Config_WriteAll());
+    const std::string bytes = ReadFileBytes(ExeIniPath());
+    CHECK_SCONTAINS(bytes, "WorkDurationSec=2700");
+    CHECK_SCONTAINS(bytes, "RestDurationSec=180");
+    CHECK_SCONTAINS(bytes, "SampleIntervalSec=8");
+    CHECK_SCONTAINS(bytes, "LogLevel=2");
+    CHECK_SCONTAINS(bytes, "GlowColorRGB=15412525");
+    CHECK_SCONTAINS(bytes, "MinWidthPx=16");
+    CHECK_SCONTAINS(bytes, "MaxWidthPx=40");
+    CHECK_SCONTAINS(bytes, "MaxAlpha=175");
+    CHECK_SCONTAINS(bytes, "HasBaseline=0");
+
+    // Also covers the has_baseline == true branch of Config_WriteAll.
+    CHECK_TRUE(Config_WriteBaseline(0.21f, 0.11f));
+    CHECK_TRUE(Config_WriteAll());
+    CHECK_SCONTAINS(ReadFileBytes(ExeIniPath()), "HasBaseline=1");
+}
+
+TEST_CASE(Config_ClampsInjectedValues)
+{
+    ClearConfigFiles();
+    const std::string ini =
+        "[General]\n"
+        "WorkDurationSec=10\n"
+        "RestDurationSec=5\n"
+        "SampleIntervalSec=9999\n"
+        "LogLevel=9\n"
+        "[Overlay]\n"
+        "GlowColorRGB=123\n"
+        "MinWidthPx=50\n"
+        "MaxWidthPx=10\n"
+        "MaxAlpha=999\n"
+        "[Calibration]\n"
+        "HasBaseline=1\n"
+        "BaseShoulderWidth=0.25\n"
+        "BaseNeckDy=0.15\n";
+    REQUIRE(WriteFileText(ExeIniPath(), ini));
+    Config_Init();
+
+    const EdgeGlowConfig* cfg = Config_Get();
+    CHECK_EQ(cfg->work_duration_sec, 60);
+    CHECK_EQ(cfg->rest_duration_sec, 30);
+    CHECK_EQ(cfg->sample_interval_sec, 300);
+    CHECK_EQ(cfg->log_level, 4);
+    CHECK_EQ(cfg->glow_color_rgb, 123);
+    CHECK_EQ(cfg->min_width_px, 50);
+    CHECK_EQ(cfg->max_width_px, 50);
+    CHECK_EQ(cfg->max_alpha, 255);
+    CHECK_TRUE(cfg->has_baseline);
+    CHECK_NEAR(cfg->base_shoulder_width, 0.25f, 1e-4f);
+    CHECK_NEAR(cfg->base_neck_dy, 0.15f, 1e-4f);
+}
+
+TEST_CASE(Config_ClampsLowValuesAndParsesFloats)
+{
+    ClearConfigFiles();
+    const std::string ini =
+        "[General]\n"
+        "WorkDurationSec=1\n"
+        "RestDurationSec=1\n"
+        "SampleIntervalSec=0\n"
+        "LogLevel=0\n"
+        "[Overlay]\n"
+        "MinWidthPx=0\n"
+        "MaxWidthPx=0\n"
+        "MaxAlpha=0\n"
+        "[Calibration]\n"
+        "HasBaseline=0\n"
+        "BaseShoulderWidth=not-a-float\n"
+        "BaseNeckDy=0.12345\n";
+    REQUIRE(WriteFileText(ExeIniPath(), ini));
+    Config_Init();
+
+    const EdgeGlowConfig* cfg = Config_Get();
+    CHECK_EQ(cfg->work_duration_sec, 60);
+    CHECK_EQ(cfg->rest_duration_sec, 30);
+    CHECK_EQ(cfg->sample_interval_sec, 1);
+    CHECK_EQ(cfg->log_level, 0);
+    CHECK_EQ(cfg->min_width_px, 1);
+    CHECK_EQ(cfg->max_width_px, 1);
+    CHECK_EQ(cfg->max_alpha, 0);
+    CHECK_FALSE(cfg->has_baseline);
+    CHECK_NEAR(cfg->base_shoulder_width, 0.0f, 1e-6f);
+    CHECK_NEAR(cfg->base_neck_dy, 0.12345f, 1e-4f);
+}
+
+TEST_CASE(Config_PrefersExeIniOverFallback)
+{
+    ClearConfigFiles();
+    REQUIRE(WriteFileText(ExeIniPath(),
+                          "[General]\nSampleIntervalSec=5\nRestDurationSec=120\n"));
+    REQUIRE(WriteFileText(FallbackIniPath(),
+                          "[General]\nSampleIntervalSec=9\nWorkDurationSec=999\n"));
+    Config_Init();
+
+    const std::wstring exeIni = ExeIniPath();
+    CHECK_WSTREQ(Config_GetIniPath(), exeIni.c_str());
+    const EdgeGlowConfig* cfg = Config_Get();
+    CHECK_EQ(cfg->sample_interval_sec, 5);
+    CHECK_EQ(cfg->rest_duration_sec, 120);
+    CHECK_EQ(cfg->work_duration_sec, 2700);
+}
+
+TEST_CASE(Config_UsesFallbackWhenExeIniMissing)
+{
+    ClearConfigFiles();
+    REQUIRE(WriteFileText(FallbackIniPath(),
+                          "[General]\nSampleIntervalSec=11\nWorkDurationSec=120\n"));
+    Config_Init();
+
+    const std::wstring fallbackIni = FallbackIniPath();
+    CHECK_WSTREQ(Config_GetIniPath(), fallbackIni.c_str());
+    const EdgeGlowConfig* cfg = Config_Get();
+    CHECK_EQ(cfg->sample_interval_sec, 11);
+    CHECK_EQ(cfg->work_duration_sec, 120);
+}
+
+TEST_CASE(Config_WriteBaselinePersistsAndReloads)
+{
+    ClearConfigFiles();
+    Config_Init();
+    CHECK_FALSE(Config_Get()->has_baseline);
+
+    CHECK_TRUE(Config_WriteBaseline(0.23456f, 0.12345f));
+    const EdgeGlowConfig* cfg = Config_Get();
+    CHECK_TRUE(cfg->has_baseline);
+    CHECK_NEAR(cfg->base_shoulder_width, 0.23456f, 1e-4f);
+    CHECK_NEAR(cfg->base_neck_dy, 0.12345f, 1e-4f);
+
+    const std::string bytes = ReadFileBytes(ExeIniPath());
+    CHECK_SCONTAINS(bytes, "HasBaseline=1");
+    CHECK_SCONTAINS(bytes, "BaseShoulderWidth=0.23456");
+    CHECK_SCONTAINS(bytes, "BaseNeckDy=0.12345");
+    (void)Log_GetCurrentFilePath();
+
+    // Reload from disk to verify persistence.
+    Config_Init();
+    const EdgeGlowConfig* reloaded = Config_Get();
+    CHECK_TRUE(reloaded->has_baseline);
+    CHECK_NEAR(reloaded->base_shoulder_width, 0.23456f, 1e-4f);
+    CHECK_NEAR(reloaded->base_neck_dy, 0.12345f, 1e-4f);
+}
+
+TEST_CASE(Config_SaveLogLevelClampsAndPersists)
+{
+    ClearConfigFiles();
+    Config_Init();
+
+    CHECK_TRUE(Config_SaveLogLevel(3));
+    CHECK_EQ(Config_Get()->log_level, 3);
+    CHECK_SCONTAINS(ReadFileBytes(ExeIniPath()), "LogLevel=3");
+
+    CHECK_TRUE(Config_SaveLogLevel(99));
+    CHECK_EQ(Config_Get()->log_level, 4);
+    CHECK_SCONTAINS(ReadFileBytes(ExeIniPath()), "LogLevel=4");
+
+    CHECK_TRUE(Config_SaveLogLevel(-5));
+    CHECK_EQ(Config_Get()->log_level, 0);
+    CHECK_SCONTAINS(ReadFileBytes(ExeIniPath()), "LogLevel=0");
+}
+
+TEST_CASE(Config_FallsBackWhenExeIniWriteFails)
+{
+    ClearConfigFiles();
+    // Create a directory at the exe ini path so writing that path must fail.
+    REQUIRE(CreateDirectoryW(ExeIniPath().c_str(), nullptr) != FALSE);
+
+    Config_Init();
+    CHECK_TRUE(Config_WriteBaseline(0.3f, 0.2f));
+    const std::wstring fallbackIni = FallbackIniPath();
+    CHECK_WSTREQ(Config_GetIniPath(), fallbackIni.c_str());
+    CHECK_TRUE(FileExists(FallbackIniPath()));
+    const std::string bytes = ReadFileBytes(FallbackIniPath());
+    CHECK_SCONTAINS(bytes, "HasBaseline=1");
+    CHECK_SCONTAINS(bytes, "BaseShoulderWidth=0.30000");
+    CHECK_SCONTAINS(bytes, "BaseNeckDy=0.20000");
+    CHECK_TRUE(Config_Get()->has_baseline);
+
+    // Cleanup directory placeholder so later tests see a clean path.
+    DeleteDirectoryIfExists(ExeIniPath());
+}
+
+TEST_CASE(Config_WriteBaselineFailsWhenBothPathsUnwritable)
+{
+    ClearConfigFiles();
+    REQUIRE(CreateDirectoryW(ExeIniPath().c_str(), nullptr) != FALSE);
+    REQUIRE(EnsureDirectory(FallbackIniPath()));
+
+    Config_Init();
+    const std::wstring exeIni = ExeIniPath();
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    CHECK_FALSE(Config_Get()->has_baseline);
+    CHECK_WSTREQ(Config_GetIniPath(), exeIni.c_str());
+    CHECK_FALSE(Config_WriteAll());
+    CHECK_FALSE(Config_SaveLogLevel(3));
+
+    DeleteDirectoryIfExists(ExeIniPath());
+    DeleteDirectoryIfExists(FallbackIniPath());
+}
+
+TEST_CASE(Config_WorksWithoutLoggerInitialized)
+{
+    ClearConfigFiles();
+    Log_Shutdown();
+    Config_Init();
+    const std::wstring exeIni = ExeIniPath();
+    CHECK_WSTREQ(Config_GetIniPath(), exeIni.c_str());
+    CHECK_TRUE(Config_WriteBaseline(0.27f, 0.14f));
+    CHECK_TRUE(FileExists(ExeIniPath()));
+    Log_Init();
+}
+
+TEST_CASE(Config_FallbackPathFailureWhenAlreadyUsingFallback)
+{
+    ClearConfigFiles();
+    REQUIRE(WriteFileText(FallbackIniPath(), "[General]\nSampleIntervalSec=12\n"));
+    Config_Init();
+    const std::wstring fallbackIni = FallbackIniPath();
+    CHECK_WSTREQ(Config_GetIniPath(), fallbackIni.c_str());
+    CHECK_EQ(Config_Get()->sample_interval_sec, 12);
+
+    DeleteFileIfExists(fallbackIni);
+    REQUIRE(CreateDirectoryW(fallbackIni.c_str(), nullptr) != FALSE);
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    DeleteDirectoryIfExists(fallbackIni);
+}
+
+TEST_CASE(Config_WriteFailsWithoutLoggerFallback)
+{
+    ClearConfigFiles();
+    REQUIRE(CreateDirectoryW(ExeIniPath().c_str(), nullptr) != FALSE);
+    Log_Shutdown();
+    Config_Init();
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    Log_Init();
+    DeleteDirectoryIfExists(ExeIniPath());
+}
+
+TEST_CASE(Config_WriteFailureAfterLoggerShutdown)
+{
+    ClearConfigFiles();
+    Config_Init();
+    Log_Shutdown();
+    REQUIRE(CreateDirectoryW(ExeIniPath().c_str(), nullptr) != FALSE);
+    REQUIRE(EnsureDirectory(FallbackIniPath()));
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    Log_Init();
+    DeleteDirectoryIfExists(ExeIniPath());
+    DeleteDirectoryIfExists(FallbackIniPath());
+}

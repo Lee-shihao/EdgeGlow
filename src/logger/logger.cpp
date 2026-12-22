@@ -115,6 +115,7 @@ bool Log_EnsureDirectory(const wchar_t* path)
 void Log_Init(void)
 {
     AcquireSRWLockExclusive(&g_lock);
+    CloseFileLocked();
 
     wchar_t local_app_data[MAX_PATH] = {};
     DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local_app_data, MAX_PATH);
@@ -148,6 +149,8 @@ void Log_Shutdown(void)
     AcquireSRWLockExclusive(&g_lock);
     CloseFileLocked();
     g_initialized = false;
+    g_log_dir[0] = L'\0';
+    g_base_dir[0] = L'\0';
     ReleaseSRWLockExclusive(&g_lock);
 }
 

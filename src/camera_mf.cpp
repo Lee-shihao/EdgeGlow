@@ -1,6 +1,7 @@
 #include "camera_mf.h"
 
 #include "logger/logger.h"
+#include "video_convert.h"
 
 #include <mfapi.h>
 #include <mfidl.h>
@@ -24,132 +25,12 @@ bool g_rgb24Unavailable = false;
 
 const int kEmptySampleRetryLimit = 20;
 
-enum VideoPixelFormat {
-    VPF_UNKNOWN = 0,
-    VPF_RGB24,
-    VPF_RGB32,
-    VPF_YUY2,
-    VPF_NV12
-};
-
 template <class T>
 void SafeRelease(T** ppT) {
     if (*ppT) {
         (*ppT)->Release();
         *ppT = nullptr;
     }
-}
-
-inline BYTE ClampByte(int value) {
-    if (value < 0) return 0;
-    if (value > 255) return 255;
-    return static_cast<BYTE>(value);
-}
-
-inline void YuvToRgb(int y, int u, int v, BYTE* out) {
-    const int c = y - 16;
-    const int d = u - 128;
-    const int e = v - 128;
-    const int r = (298 * c + 409 * e + 128) >> 8;
-    const int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
-    const int b = (298 * c + 516 * d + 128) >> 8;
-    out[0] = ClampByte(r);
-    out[1] = ClampByte(g);
-    out[2] = ClampByte(b);
-}
-
-bool ConvertToRgb24(const BYTE* data, UINT32 width, UINT32 height, LONG stride,
-                    VideoPixelFormat format, std::vector<uint8_t>& out) {
-    if (data == nullptr || width == 0 || height == 0) {
-        return false;
-    }
-    const size_t w = static_cast<size_t>(width);
-    const size_t h = static_cast<size_t>(height);
-    const size_t row_bytes = w * 3;
-    const LONG abs_stride = std::abs(stride);
-    if (abs_stride == 0) {
-        return false;
-    }
-    out.resize(w * h * 3);
-
-    auto row_ptr = [&](size_t y) -> const BYTE* {
-        if (stride < 0) {
-            return data + (h - 1 - y) * static_cast<size_t>(abs_stride);
-        }
-        return data + y * static_cast<size_t>(abs_stride);
-    };
-
-    if (format == VPF_RGB24) {
-        for (size_t y = 0; y < h; ++y) {
-            const BYTE* row = row_ptr(y);
-            BYTE* dst = out.data() + y * row_bytes;
-            for (size_t x = 0; x < w; ++x) {
-                const BYTE* src = row + x * 3;
-                dst[x * 3 + 0] = src[2];
-                dst[x * 3 + 1] = src[1];
-                dst[x * 3 + 2] = src[0];
-            }
-        }
-        return true;
-    }
-
-    if (format == VPF_RGB32) {
-        for (size_t y = 0; y < h; ++y) {
-            const BYTE* row = row_ptr(y);
-            BYTE* dst = out.data() + y * row_bytes;
-            for (size_t x = 0; x < w; ++x) {
-                const BYTE* src = row + x * 4;
-                dst[x * 3 + 0] = src[2];
-                dst[x * 3 + 1] = src[1];
-                dst[x * 3 + 2] = src[0];
-            }
-        }
-        return true;
-    }
-
-    if (format == VPF_YUY2) {
-        for (size_t y = 0; y < h; ++y) {
-            const BYTE* row = row_ptr(y);
-            BYTE* dst = out.data() + y * row_bytes;
-            size_t x = 0;
-            while (x + 1 < w) {
-                const size_t offset = x * 2;
-                const int y0 = row[offset + 0];
-                const int u = row[offset + 1];
-                const int y1 = row[offset + 2];
-                const int v = row[offset + 3];
-                YuvToRgb(y0, u, v, dst + x * 3);
-                YuvToRgb(y1, u, v, dst + (x + 1) * 3);
-                x += 2;
-            }
-            if (x < w) {
-                const size_t offset = x * 2;
-                YuvToRgb(row[offset + 0], row[offset + 1], row[offset + 3], dst + x * 3);
-            }
-        }
-        return true;
-    }
-
-    if (format == VPF_NV12) {
-        const BYTE* y_plane = data;
-        const BYTE* uv_plane = data + static_cast<size_t>(abs_stride) * h;
-        for (size_t y = 0; y < h; ++y) {
-            const BYTE* y_row = (stride < 0)
-                                    ? y_plane + (h - 1 - y) * static_cast<size_t>(abs_stride)
-                                    : y_plane + y * static_cast<size_t>(abs_stride);
-            const BYTE* uv_row = (stride < 0)
-                                     ? uv_plane + (h / 2 - 1 - y / 2) * static_cast<size_t>(abs_stride)
-                                     : uv_plane + (y / 2) * static_cast<size_t>(abs_stride);
-            BYTE* dst = out.data() + y * row_bytes;
-            for (size_t x = 0; x < w; ++x) {
-                const size_t uv_index = (x / 2) * 2;
-                YuvToRgb(y_row[x], uv_row[uv_index], uv_row[uv_index + 1], dst + x * 3);
-            }
-        }
-        return true;
-    }
-
-    return false;
 }
 
 } // namespace
@@ -216,7 +97,7 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
     int empty_retries = 0;
     HRESULT last_hr = S_OK;
     const wchar_t* stage = L"start";
-    VideoPixelFormat format = VPF_UNKNOWN;
+    VideoPixelFormat format = VideoPixelFormat::Unknown;
     GUID subtype = {};
     bool negotiated = false;
 
@@ -343,13 +224,13 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
 
     (void)pType->GetGUID(MF_MT_SUBTYPE, &subtype);
     if (IsEqualGUID(subtype, MFVideoFormat_RGB24)) {
-        format = VPF_RGB24;
+        format = VideoPixelFormat::Rgb24;
     } else if (IsEqualGUID(subtype, MFVideoFormat_RGB32)) {
-        format = VPF_RGB32;
+        format = VideoPixelFormat::Rgb32;
     } else if (IsEqualGUID(subtype, MFVideoFormat_YUY2)) {
-        format = VPF_YUY2;
+        format = VideoPixelFormat::Yuy2;
     } else if (IsEqualGUID(subtype, MFVideoFormat_NV12)) {
-        format = VPF_NV12;
+        format = VideoPixelFormat::Nv12;
     } else {
         LOG_ERROR(L"Camera unsupported media subtype %08lX-%04X-%04X",
                   (unsigned long)subtype.Data1, (unsigned int)subtype.Data2,
@@ -366,10 +247,10 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
 
     if (FAILED(pType->GetUINT32(MF_MT_DEFAULT_STRIDE, (UINT32*)&defaultStride))) {
         switch (format) {
-        case VPF_RGB24: defaultStride = (LONG)(width * 3); break;
-        case VPF_RGB32: defaultStride = (LONG)(width * 4); break;
-        case VPF_YUY2:  defaultStride = (LONG)(width * 2); break;
-        default:        defaultStride = (LONG)width; break;
+        case VideoPixelFormat::Rgb24: defaultStride = (LONG)(width * 3); break;
+        case VideoPixelFormat::Rgb32: defaultStride = (LONG)(width * 4); break;
+        case VideoPixelFormat::Yuy2:  defaultStride = (LONG)(width * 2); break;
+        default:                      defaultStride = (LONG)width; break;
         }
     }
 
@@ -416,7 +297,8 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
         DWORD maxLen = 0, curLen = 0;
         if (SUCCEEDED(pBuffer->Lock(&pRawData, &maxLen, &curLen)) && pRawData) {
             std::vector<uint8_t> topDownRgb;
-            if (!ConvertToRgb24(pRawData, width, height, defaultStride, format, topDownRgb)) {
+            if (!ConvertVideoFrameToRgb24(pRawData, width, height,
+                                          static_cast<int32_t>(defaultStride), format, topDownRgb)) {
                 (void)pBuffer->Unlock();
                 last_hr = E_FAIL;
                 goto cleanup;
@@ -495,7 +377,7 @@ cleanup:
                                     std::chrono::steady_clock::now() - start_time).count();
     if (result == CaptureStatus::SUCCESS) {
         LOG_DEBUG(L"Camera capture ok in %lld ms (src=%ux%u format=%d content=%dx%d+%d+%d)",
-                  elapsedMs, width, height, (int)format, content_w, content_h, content_x, content_y);
+                  elapsedMs, width, height, static_cast<int>(format), content_w, content_h, content_x, content_y);
     } else if (result == CaptureStatus::DEVICE_BUSY) {
         LOG_WARN(L"Camera capture busy at %ls in %lld ms (hr=0x%08lX)",
                  stage, elapsedMs, (unsigned long)last_hr);

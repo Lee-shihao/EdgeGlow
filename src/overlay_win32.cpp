@@ -1,6 +1,7 @@
 #include "overlay_win32.h"
 
 #include "logger/logger.h"
+#include "overlay_math.h"
 
 #include <algorithm>
 #include <cstring>
@@ -173,14 +174,6 @@ BOOL CALLBACK MonitorEnumProc(HMONITOR hMonitor, HDC, LPRECT, LPARAM dwData)
     return TRUE;
 }
 
-uint32_t PremultiplyPixel(BYTE r, BYTE g, BYTE b, BYTE a)
-{
-    const uint32_t pr = (static_cast<uint32_t>(r) * a + 127u) / 255u;
-    const uint32_t pg = (static_cast<uint32_t>(g) * a + 127u) / 255u;
-    const uint32_t pb = (static_cast<uint32_t>(b) * a + 127u) / 255u;
-    return (static_cast<uint32_t>(a) << 24) | (pr << 16) | (pg << 8) | pb;
-}
-
 bool RenderMonitor(MonitorOverlay& ov, int borderW, BYTE edgeAlpha,
                    BYTE r, BYTE g, BYTE b, bool solid)
 {
@@ -193,82 +186,9 @@ bool RenderMonitor(MonitorOverlay& ov, int borderW, BYTE edgeAlpha,
         return false;
     }
 
-    memset(ov.pBits, 0, static_cast<size_t>(w) * static_cast<size_t>(h) * sizeof(uint32_t));
-    uint32_t* pixels = static_cast<uint32_t*>(ov.pBits);
-
-    const int maxBand = std::min(std::max(borderW, 1), std::min(w, h) / 2);
-    const uint32_t solidPixel = PremultiplyPixel(r, g, b, 255);
-
-    auto bandPixel = [&](int distance) -> uint32_t {
-        if (solid) {
-            return solidPixel;
-        }
-        if (maxBand <= 0) {
-            return 0u;
-        }
-        int alpha = static_cast<int>(edgeAlpha) * (maxBand - distance) / maxBand;
-        if (alpha < 0) {
-            alpha = 0;
-        } else if (alpha > 255) {
-            alpha = 255;
-        }
-        return PremultiplyPixel(r, g, b, static_cast<BYTE>(alpha));
-    };
-
-    // 顶部边缘带（梯形裁剪，四角与左右带互不重复）
-    for (int y = 0; y < maxBand; ++y) {
-        const uint32_t pixel = bandPixel(y);
-        const int xStart = y;
-        const int xEnd = w - y;
-        if (xEnd <= xStart) {
-            continue;
-        }
-        uint32_t* row = pixels + static_cast<size_t>(y) * static_cast<size_t>(w);
-        for (int x = xStart; x < xEnd; ++x) {
-            row[x] = pixel;
-        }
-    }
-
-    // 底部边缘带
-    for (int d = 0; d < maxBand; ++d) {
-        const int y = h - 1 - d;
-        const uint32_t pixel = bandPixel(d);
-        const int xStart = d;
-        const int xEnd = w - d;
-        if (xEnd <= xStart) {
-            continue;
-        }
-        uint32_t* row = pixels + static_cast<size_t>(y) * static_cast<size_t>(w);
-        for (int x = xStart; x < xEnd; ++x) {
-            row[x] = pixel;
-        }
-    }
-
-    // 左侧边缘带
-    for (int x = 0; x < maxBand; ++x) {
-        const uint32_t pixel = bandPixel(x);
-        const int yStart = x;
-        const int yEnd = h - x;
-        if (yEnd <= yStart) {
-            continue;
-        }
-        for (int y = yStart; y < yEnd; ++y) {
-            pixels[static_cast<size_t>(y) * static_cast<size_t>(w) + x] = pixel;
-        }
-    }
-
-    // 右侧边缘带
-    for (int d = 0; d < maxBand; ++d) {
-        const int x = w - 1 - d;
-        const uint32_t pixel = bandPixel(d);
-        const int yStart = d;
-        const int yEnd = h - d;
-        if (yEnd <= yStart) {
-            continue;
-        }
-        for (int y = yStart; y < yEnd; ++y) {
-            pixels[static_cast<size_t>(y) * static_cast<size_t>(w) + x] = pixel;
-        }
+    if (!OverlayFillEdgeBands(static_cast<uint32_t*>(ov.pBits), w, h, borderW,
+                              edgeAlpha, r, g, b, solid)) {
+        return false;
     }
 
     HDC hdcScreen = GetDC(nullptr);
@@ -369,17 +289,10 @@ void Overlay_Update(bool active, float fatigue_score, float breath_phase, COLORR
         g = 45;
         b = 45;
     } else {
-        const float extraRatio =
-            std::clamp((fatigue_score - 100.0f) / 30.0f, 0.0f, 1.0f);
-        borderW = min_w + static_cast<int>(static_cast<float>(max_w - min_w) * extraRatio);
-        if (borderW < 1) {
-            borderW = 1;
-        }
-        const int minAlpha = std::max(35, max_alpha / 4);
-        const int alpha = minAlpha + static_cast<int>(
-                                         static_cast<float>(max_alpha - minAlpha) *
-                                         std::clamp(breath_phase, 0.0f, 1.0f));
-        currentAlpha = static_cast<BYTE>(std::clamp(alpha, 0, 255));
+        const OverlayGlowParams params = OverlayComputeGlowParams(
+            fatigue_score, breath_phase, min_w, max_w, max_alpha);
+        borderW = params.border_width;
+        currentAlpha = params.alpha;
         r = GetRValue(rgb_color);
         g = GetGValue(rgb_color);
         b = GetBValue(rgb_color);
