@@ -28,7 +28,7 @@ const UINT kPauseToggleCommand = 0xFFFFu;
 
 const int kHitQuickBase = 0;
 const int kHitChipBase = 4;
-const int kHitClose = 8;
+const int kHitClose = 9;
 
 const Color kColorBgTop(255, 21, 23, 28);
 const Color kColorBgBottom(255, 14, 16, 20);
@@ -86,7 +86,7 @@ struct PanelLayout {
     RectF quickButtons[4];
     RectF diagTitle;
     RectF diagRows[4];
-    RectF chips[4];
+    RectF chips[5];
     RectF logTitle;
     RectF logArea;
 };
@@ -95,8 +95,9 @@ const UINT kQuickCommands[4] = {
     EG_CMD_CALIBRATE, EG_CMD_TEST_GLOW, EG_CMD_RESET, kPauseToggleCommand
 };
 
-const UINT kChipCommands[4] = {
-    EG_CMD_TEST_SOLID, EG_CMD_EXPORT_DIAG, EG_CMD_OPEN_LOG_DIR, EG_CMD_CYCLE_LOG_LEVEL
+const UINT kChipCommands[5] = {
+    EG_CMD_TEST_SOLID, EG_CMD_EXPORT_DIAG, EG_CMD_OPEN_LOG_DIR,
+    EG_CMD_SHOW_PREVIEW, EG_CMD_CYCLE_LOG_LEVEL
 };
 
 HWND g_hwnd = nullptr;
@@ -419,8 +420,8 @@ void BuildLayout(int width, int height)
     const float chipTop = static_cast<float>(S(666));
     const float chipH = static_cast<float>(S(26));
     const float chipGap = static_cast<float>(S(8));
-    const float chipW = (contentW - chipGap * 3.0f) / 4.0f;
-    for (int i = 0; i < 4; ++i) {
+    const float chipW = (contentW - chipGap * 4.0f) / 5.0f;
+    for (int i = 0; i < 5; ++i) {
         g_layout.chips[i] = RectF(margin + static_cast<float>(i) * (chipW + chipGap),
                                   chipTop, chipW, chipH);
     }
@@ -670,8 +671,8 @@ void Render(Graphics& g, int width, int height)
     }
 
     // Secondary chips
-    static const wchar_t* const kChipLabels[4] = {
-        L"纯红测试", L"导出诊断", L"打开日志", nullptr
+    static const wchar_t* const kChipLabels[5] = {
+        L"纯红测试", L"导出诊断", L"打开日志", L"姿态预览", nullptr
     };
     wchar_t levelLabel[48];
     swprintf(levelLabel, 48, L"日志级别: %ls", Log_GetLevelName());
@@ -681,7 +682,7 @@ void Render(Graphics& g, int width, int height)
                       hovered ? kColorCardHover : kColorCard);
         DrawRoundRect(g, g_layout.chips[i], SF(8.0f),
                       hovered ? kColorCardHoverBorder : kColorCardBorder, 1.0f);
-        DrawTextRect(g, i == 3 ? levelLabel : kChipLabels[i], g_layout.chips[i],
+        DrawTextRect(g, i == 4 ? levelLabel : kChipLabels[i], g_layout.chips[i],
                      *g_fonts.chip,
                      hovered ? kColorTextPrimary : kColorTextSecondary,
                      StringAlignmentCenter, StringAlignmentCenter);

@@ -7,6 +7,7 @@
 #include "logger/logger.h"
 #include "overlay_win32.h"
 #include "overlay_math.h"
+#include "preview_window.h"
 #include "resource.h"
 #include "status_window.h"
 #include "tray_win32.h"
@@ -134,6 +135,7 @@ unsigned __stdcall WorkerThread(void* parameter)
     float keypoints[EG_INFERENCE_KEYPOINTS][3] = {};
     const float dt = static_cast<float>(config->sample_interval_sec);
     AppState previousState = AppState::NORMAL_WORK;
+    int invalidPoseStreak = 0;
     static const int kKeypointIndices[7] = {0, 3, 4, 5, 6, 9, 10};
 
     while (state->is_running.load()) {
@@ -192,6 +194,18 @@ unsigned __stdcall WorkerThread(void* parameter)
         const ULONGLONG inferenceStart = GetTickCount64();
         const bool inferred = Inference_Run(g_frame, keypoints, &averageConfidence);
         const float inferenceMs = static_cast<float>(GetTickCount64() - inferenceStart);
+        if (inferred) {
+            AcquireSRWLockExclusive(&state->telemetry_lock);
+            Telemetry& preview = state->telemetry;
+            preview.preview_valid = true;
+            memcpy(preview.preview_frame, g_frame, sizeof(g_frame));
+            for (int k = 0; k < EG_INFERENCE_KEYPOINTS; ++k) {
+                preview.preview_keypoints[k].x = keypoints[k][1];
+                preview.preview_keypoints[k].y = keypoints[k][0];
+                preview.preview_keypoints[k].score = keypoints[k][2];
+            }
+            ReleaseSRWLockExclusive(&state->telemetry_lock);
+        }
         SecureZeroMemory(g_frame, sizeof(g_frame));
 
         if (!inferred) {
@@ -276,11 +290,28 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
 
         FsmState fsmState = FSM_NORMAL_WORK;
+        const bool poseUsable = FatigueFSM_IsPoseUsable(&pose, averageConfidence);
         const bool lowLight = (averageLuma < 25.0f && averageConfidence < 0.40f);
         if (lowLight) {
+            invalidPoseStreak = 0;
             FatigueFSM_TickLowLight(&fsm, dt, &fsmState);
             state->current_state.store(AppState::LOW_LIGHT_FALLBACK);
+        } else if (!pose.present) {
+            // 画面中无有效人体：交由 FSM 进入离开恢复。
+            invalidPoseStreak = 0;
+            (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
+            state->current_state.store(static_cast<AppState>(fsmState));
+        } else if (!poseUsable) {
+            // 有检测但低置信/几何不可信：单帧保持，连续两帧才降级为纯计时。
+            if (invalidPoseStreak < 2) {
+                ++invalidPoseStreak;
+            }
+            if (invalidPoseStreak >= 2) {
+                FatigueFSM_TickLowLight(&fsm, dt, &fsmState);
+                state->current_state.store(AppState::LOW_LIGHT_FALLBACK);
+            }
         } else {
+            invalidPoseStreak = 0;
             (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
             state->current_state.store(static_cast<AppState>(fsmState));
         }
@@ -300,6 +331,7 @@ unsigned __stdcall WorkerThread(void* parameter)
             t.center_y = pose.center_y;
             t.avg_confidence = pose.avg_confidence;
             t.present = pose.present;
+            t.pose_usable = poseUsable;
             t.stretching = pose.stretching;
             t.leaning = fsm.last_flags.leaning;
             t.head_down = fsm.last_flags.head_down;
@@ -460,6 +492,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case EG_SHOW_PANEL_MESSAGE:
         StatusWindow_Show();
         return 0;
+    case EG_SHOW_PREVIEW_MESSAGE:
+        PreviewWindow_Show();
+        return 0;
     case WM_COMMAND:
         Tray_OnCommand(hwnd, wParam, &g_state);
         return 0;
@@ -567,6 +602,13 @@ int EdgeGlowMain(HINSTANCE hInstance)
     if (!StatusWindow_Init(hInstance, &g_state, g_hwnd)) {
         LOG_WARN(L"Status window initialization failed; diagnostics panel unavailable");
     }
+    if (!PreviewWindow_Init(hInstance, &g_state)) {
+        LOG_WARN(L"Pose preview window initialization failed");
+    }
+    // Debug shortcut: EdgeGlow.exe --preview opens the skeleton preview on start.
+    if (wcsstr(GetCommandLineW(), L"--preview") != nullptr) {
+        PreviewWindow_Show();
+    }
 
     g_overlayAvailable = Overlay_Init(hInstance);
     if (!g_overlayAvailable) {
@@ -628,6 +670,7 @@ int EdgeGlowMain(HINSTANCE hInstance)
         g_animationTimerId = 0;
     }
     Tray_Shutdown(g_hwnd);
+    PreviewWindow_Shutdown();
     StatusWindow_Shutdown();
     Overlay_Shutdown();
     (void)DestroyWindow(g_hwnd);

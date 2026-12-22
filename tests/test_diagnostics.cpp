@@ -118,6 +118,8 @@ TEST_CASE(Diagnostics_DetailedContentAndCrlf)
     CHECK_WSCONTAINS(text.c_str(), L"鼻尖");
     CHECK_WSCONTAINS(text.c_str(), L"x=0.510 y=0.310 score=0.92");
     CHECK_WSCONTAINS(text.c_str(), L"score=0.71");
+    CHECK_WSCONTAINS(text.c_str(), L"[17 关键点 (模型输出，letterbox 坐标)]");
+    CHECK_WSCONTAINS(text.c_str(), L"16 右踝");
 
     CHECK_WSCONTAINS(text.c_str(), L"显示器数量: 3");
     CHECK_WSCONTAINS(text.c_str(), L"当前可见: 是");

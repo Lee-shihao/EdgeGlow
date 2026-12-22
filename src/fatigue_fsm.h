@@ -65,6 +65,9 @@ float FatigueFSM_GetScore(const FatigueFSM* fsm);
 // kp[i][0] = y, kp[i][1] = x, kp[i][2] = score，坐标均归一化到 [0,1]。
 void FatigueFSM_ComputePose(const float kp[EG_KEYPOINT_COUNT][3], PoseDescriptor* out);
 
+// 姿态可信度闸门：低置信度或几何上不可信的关键点不应进入状态机。
+bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose, float detection_confidence);
+
 // dt 为采样周期（秒）。返回 false 表示入参非法。
 bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, FsmState* out_state);
 

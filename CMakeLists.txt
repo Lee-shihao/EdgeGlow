@@ -32,6 +32,7 @@ add_executable(EdgeGlow WIN32
     src/fatigue_fsm.c
     src/logger/logger.cpp
     src/overlay_math.cpp
+    src/preview_window.cpp
     src/video_convert.cpp
     src/resource.rc
 )
@@ -93,10 +94,12 @@ else()
 
     if(MSVC)
         set(EDGEGLOW_ONNX_IMPORT_LIB "${EDGEGLOW_ONNX_ROOT}/lib/onnxruntime.lib")
-        set(EDGEGLOW_ONNX_RUNTIME_DLL "${EDGEGLOW_ONNX_ROOT}/lib/onnxruntime.dll")
     else()
-        set(EDGEGLOW_ONNX_IMPORT_LIB "${EDGEGLOW_ONNX_ROOT}/lib/libonnxruntime.dll.a")
-        set(EDGEGLOW_ONNX_RUNTIME_DLL "${EDGEGLOW_ONNX_ROOT}/lib/onnxruntime.dll")
+        # MinGW can link the MSVC COFF import library (C API symbols only).
+        set(EDGEGLOW_ONNX_IMPORT_LIB "${EDGEGLOW_ONNX_ROOT}/lib/onnxruntime.lib")
+        if(NOT EXISTS "${EDGEGLOW_ONNX_IMPORT_LIB}")
+            set(EDGEGLOW_ONNX_IMPORT_LIB "${EDGEGLOW_ONNX_ROOT}/lib/libonnxruntime.dll.a")
+        endif()
     endif()
 
     if(NOT EXISTS "${EDGEGLOW_ONNX_IMPORT_LIB}")
@@ -107,11 +110,12 @@ else()
     target_include_directories(EdgeGlow PRIVATE "${EDGEGLOW_ONNX_ROOT}/include")
     target_link_libraries(EdgeGlow PRIVATE "${EDGEGLOW_ONNX_IMPORT_LIB}")
 
-    if(EXISTS "${EDGEGLOW_ONNX_RUNTIME_DLL}")
+    file(GLOB EDGEGLOW_ONNX_RUNTIME_DLLS "${EDGEGLOW_ONNX_ROOT}/lib/*.dll")
+    foreach(edgeglow_dll IN LISTS EDGEGLOW_ONNX_RUNTIME_DLLS)
         add_custom_command(TARGET EdgeGlow POST_BUILD
             COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                    "${EDGEGLOW_ONNX_RUNTIME_DLL}" "$<TARGET_FILE_DIR:EdgeGlow>/onnxruntime.dll")
-    endif()
+                    "${edgeglow_dll}" "$<TARGET_FILE_DIR:EdgeGlow>/")
+    endforeach()
 endif()
 
 set(EDGEGLOW_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/movenet_lightning.onnx")

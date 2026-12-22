@@ -208,8 +208,8 @@ TEST_CASE(FatigueFSM_Init_DefaultsAndValidation)
 {
     FatigueFSM fsm = {};
     FatigueFSM_Init(&fsm, 0.0f, 0.0f);
-    CHECK_NEAR(fsm.work_duration_sec, 2700.0f, 1e-4f);
-    CHECK_NEAR(fsm.rest_duration_sec, 180.0f, 1e-4f);
+    CHECK_NEAR(fsm.work_duration_sec, 3000.0f, 1e-4f);
+    CHECK_NEAR(fsm.rest_duration_sec, 600.0f, 1e-4f);
     CHECK_NEAR(fsm.base_shoulder_width, 0.20f, 1e-5f);
     CHECK_NEAR(fsm.base_neck_dy, 0.12f, 1e-5f);
     CHECK_FALSE(fsm.has_baseline);
@@ -229,8 +229,8 @@ TEST_CASE(FatigueFSM_Init_DefaultsAndValidation)
     // Duration exactly 1.0 is not greater than the 1.0 threshold -> defaults.
     FatigueFSM boundary = {};
     FatigueFSM_Init(&boundary, 1.0f, 1.0f);
-    CHECK_NEAR(boundary.work_duration_sec, 2700.0f, 1e-4f);
-    CHECK_NEAR(boundary.rest_duration_sec, 180.0f, 1e-4f);
+    CHECK_NEAR(boundary.work_duration_sec, 3000.0f, 1e-4f);
+    CHECK_NEAR(boundary.rest_duration_sec, 600.0f, 1e-4f);
 
     FatigueFSM_Init(nullptr, 100.0f, 50.0f);
 }
@@ -749,6 +749,72 @@ TEST_CASE(FatigueFSM_Update_AwayExactZeroScoreResetsElapsed)
     CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
     CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+}
+
+TEST_CASE(FatigueFSM_ProductionSchedule_Work50MinRest10Min)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
+    PoseDescriptor pose = MakePose();
+    PoseDescriptor absent = MakePose();
+    absent.present = false;
+    FsmState state = FSM_NORMAL_WORK;
+
+    // 375 * 8s = 3000s (50 min) at normal sitting with natural micro-movement
+    // reaches the reminder threshold (alternating center avoids the stiffness flag).
+    for (int i = 0; i < 375; ++i) {
+        pose.center_x = (i % 2 == 0) ? 0.50f : 0.52f;
+        FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+    }
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    CHECK_NEAR(fsm.fatigue_score, 100.0f, 0.1f);
+
+    // About 5 min away recovers roughly half of full fatigue.
+    for (int i = 0; i < 38; ++i) {
+        FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    }
+    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+    CHECK_NEAR(fsm.fatigue_score, 50.67f, 0.3f);
+
+    // Continuing past 10 min resets to zero.
+    for (int i = 0; i < 40; ++i) {
+        FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    }
+    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-4f);
+}
+
+TEST_CASE(FatigueFSM_IsPoseUsable_GatesNoise)
+{
+    PoseDescriptor pose = MakePose();
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(nullptr, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.34f));
+    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose, 0.35f));
+
+    pose = MakePose();
+    pose.avg_confidence = 0.34f;
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+
+    pose = MakePose();
+    pose.shoulder_width = 0.05f;
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    pose.shoulder_width = 0.06f;
+    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    pose.shoulder_width = 0.96f;
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+
+    pose = MakePose();
+    pose.neck_dy = -0.61f;
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    pose.neck_dy = 0.91f;
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+
+    pose = MakePose();
+    pose.center_x = 1.10f;
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+
+    pose = MakePose();
+    pose.present = false;
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
 }
 
 TEST_CASE(FatigueFSM_ScoreNeverGoesNegative)

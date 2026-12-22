@@ -46,3 +46,13 @@ edgeglow.ini
 # ---- Python helper caches ----
 __pycache__/
 *.pyc
+
+# ---- Local model-probe artifacts / host runtime DLLs ----
+/tools/model_probe.exe
+/tools/*.dll
+/tools/*.o
+/tools/*_compile.log
+/tools/*_link.log
+/third_party/onnxruntime/lib/api-ms-win-*.dll
+/third_party/onnxruntime/lib/msvcp140*.dll
+/third_party/onnxruntime/lib/vcruntime140*.dll

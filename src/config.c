@@ -133,10 +133,10 @@ void Config_Init(void)
     }
 
     s_config.work_duration_sec = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"WorkDurationSec", 2700, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"WorkDurationSec", 3000, s_ini_path),
         60, 86400);
     s_config.rest_duration_sec = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"RestDurationSec", 180, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"RestDurationSec", 600, s_ini_path),
         30, 86400);
     s_config.sample_interval_sec = clamp_int(
         GetPrivateProfileIntW(EG_SECTION_GENERAL, L"SampleIntervalSec", 8, s_ini_path),
@@ -172,6 +172,10 @@ void Config_Init(void)
              s_ini_path, s_config.work_duration_sec, s_config.rest_duration_sec,
              s_config.sample_interval_sec, s_config.log_level,
              s_config.has_baseline ? 1 : 0);
+    if (s_config.sample_interval_sec < 3) {
+        LOG_WARN(L"SampleIntervalSec=%d is a debugging setting; production default is 8s",
+                 s_config.sample_interval_sec);
+    }
 }
 
 const EdgeGlowConfig* Config_Get(void)

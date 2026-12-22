@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include "inference.h"
+
 #include <atomic>
 #include <stdint.h>
 
@@ -51,6 +53,7 @@ struct Telemetry {
     float center_y = 0.0f;
     float avg_confidence = 0.0f;
     bool present = false;
+    bool pose_usable = false;
     bool stretching = false;
     bool leaning = false;
     bool head_down = false;
@@ -64,6 +67,12 @@ struct Telemetry {
     wchar_t last_error[160] = {};
     unsigned long long last_sample_tick_ms = 0;
     DebugKeypoint keypoints[7] = {};
+
+    // 调试预览：192x192 letterbox 帧与推理输出的 17 个原始关键点。
+    // 与上面的 keypoints（已映射回原图坐标）分开保存，方便骨架叠加显示。
+    bool preview_valid = false;
+    uint8_t preview_frame[192 * 192 * 3] = {};
+    DebugKeypoint preview_keypoints[EG_INFERENCE_KEYPOINTS] = {};
 };
 
 struct SharedState {

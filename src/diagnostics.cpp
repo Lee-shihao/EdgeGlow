@@ -109,8 +109,8 @@ std::wstring BuildDiagnosticsText(SharedState* state)
     } else {
         AddLine(text, L"上次采样: 尚无\n");
     }
-    AddLine(text, L"姿态判定: present=%ls leaning=%ls head_down=%ls stiff=%ls stretching=%ls low_light=%ls\n",
-            BoolText(snapshot.present), BoolText(snapshot.leaning), BoolText(snapshot.head_down),
+    AddLine(text, L"姿态判定: usable=%ls present=%ls leaning=%ls head_down=%ls stiff=%ls stretching=%ls low_light=%ls\n",
+            BoolText(snapshot.pose_usable), BoolText(snapshot.present), BoolText(snapshot.leaning), BoolText(snapshot.head_down),
             BoolText(snapshot.stiff), BoolText(snapshot.stretching), BoolText(snapshot.low_light));
     AddLine(text, L"几何特征: shoulder_width=%.4f neck_dy=%.4f center=(%.3f, %.3f) avg_conf=%.3f\n\n",
             snapshot.shoulder_width, snapshot.neck_dy, snapshot.center_x, snapshot.center_y,
@@ -123,6 +123,20 @@ std::wstring BuildDiagnosticsText(SharedState* state)
     for (int i = 0; i < 7; ++i) {
         AddLine(text, L"%ls x=%.3f y=%.3f score=%.2f\n", kKeypointNames[i],
                 snapshot.keypoints[i].x, snapshot.keypoints[i].y, snapshot.keypoints[i].score);
+    }
+    AddLine(text, L"\n");
+
+    static const wchar_t* const kAllKeypointNames[EG_INFERENCE_KEYPOINTS] = {
+        L"鼻尖  ", L"左眼  ", L"右眼  ", L"左耳  ", L"右耳  ",
+        L"左肩  ", L"右肩  ", L"左肘  ", L"右肘  ", L"左腕  ",
+        L"右腕  ", L"左髋  ", L"右髋  ", L"左膝  ", L"右膝  ",
+        L"左踝  ", L"右踝  "
+    };
+    AddLine(text, L"[17 关键点 (模型输出，letterbox 坐标)]\n");
+    for (int i = 0; i < EG_INFERENCE_KEYPOINTS; ++i) {
+        const DebugKeypoint& kp = snapshot.preview_keypoints[i];
+        AddLine(text, L"%02d %ls x=%.3f y=%.3f score=%.2f\n", i, kAllKeypointNames[i],
+                kp.x, kp.y, kp.score);
     }
     AddLine(text, L"\n");
 

@@ -24,8 +24,8 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     Config_Init();
     const EdgeGlowConfig* cfg = Config_Get();
     REQUIRE(cfg != nullptr);
-    CHECK_EQ(cfg->work_duration_sec, 2700);
-    CHECK_EQ(cfg->rest_duration_sec, 180);
+    CHECK_EQ(cfg->work_duration_sec, 3000);
+    CHECK_EQ(cfg->rest_duration_sec, 600);
     CHECK_EQ(cfg->sample_interval_sec, 8);
     CHECK_EQ(cfg->log_level, 2);
     CHECK_EQ(cfg->glow_color_rgb, 15412525);
@@ -40,8 +40,8 @@ TEST_CASE(Config_DefaultsAndWriteAll)
 
     CHECK_TRUE(Config_WriteAll());
     const std::string bytes = ReadFileBytes(ExeIniPath());
-    CHECK_SCONTAINS(bytes, "WorkDurationSec=2700");
-    CHECK_SCONTAINS(bytes, "RestDurationSec=180");
+    CHECK_SCONTAINS(bytes, "WorkDurationSec=3000");
+    CHECK_SCONTAINS(bytes, "RestDurationSec=600");
     CHECK_SCONTAINS(bytes, "SampleIntervalSec=8");
     CHECK_SCONTAINS(bytes, "LogLevel=2");
     CHECK_SCONTAINS(bytes, "GlowColorRGB=15412525");
@@ -138,7 +138,7 @@ TEST_CASE(Config_PrefersExeIniOverFallback)
     const EdgeGlowConfig* cfg = Config_Get();
     CHECK_EQ(cfg->sample_interval_sec, 5);
     CHECK_EQ(cfg->rest_duration_sec, 120);
-    CHECK_EQ(cfg->work_duration_sec, 2700);
+    CHECK_EQ(cfg->work_duration_sec, 3000);
 }
 
 TEST_CASE(Config_UsesFallbackWhenExeIniMissing)

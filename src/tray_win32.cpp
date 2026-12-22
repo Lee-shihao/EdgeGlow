@@ -231,6 +231,7 @@ void ShowTrayMenu(HWND hwnd)
     (void)AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, EG_CMD_STATUS, g_statusText);
     (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     (void)AppendMenuW(menu, MF_STRING, EG_CMD_OPEN_PANEL, L"打开状态面板");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_SHOW_PREVIEW, L"姿态预览 (关键点/骨架)");
     (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     (void)AppendMenuW(menu, MF_STRING, EG_CMD_CALIBRATE, L"校准标准坐姿");
     (void)AppendMenuW(menu, MF_STRING, EG_CMD_TEST_GLOW, L"测试边缘红光 (3秒)");
@@ -365,6 +366,9 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         break;
     case EG_CMD_OPEN_PANEL:
         (void)PostMessageW(hwnd, EG_SHOW_PANEL_MESSAGE, 0, 0);
+        break;
+    case EG_CMD_SHOW_PREVIEW:
+        (void)PostMessageW(hwnd, EG_SHOW_PREVIEW_MESSAGE, 0, 0);
         break;
     case EG_CMD_OPEN_LOG_DIR:
         OpenLogDirectory(hwnd);

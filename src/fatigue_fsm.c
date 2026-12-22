@@ -48,8 +48,8 @@ void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_durati
         return;
     }
     memset(fsm, 0, sizeof(*fsm));
-    fsm->work_duration_sec = work_duration_sec > 1.0f ? work_duration_sec : 2700.0f;
-    fsm->rest_duration_sec = rest_duration_sec > 1.0f ? rest_duration_sec : 180.0f;
+    fsm->work_duration_sec = work_duration_sec > 1.0f ? work_duration_sec : 3000.0f;
+    fsm->rest_duration_sec = rest_duration_sec > 1.0f ? rest_duration_sec : 600.0f;
     fsm->base_shoulder_width = DEFAULT_BASE_W;
     fsm->base_neck_dy = DEFAULT_BASE_D;
     fsm->last_state = FSM_NORMAL_WORK;
@@ -196,6 +196,33 @@ static void RingClear(FatigueFSM* fsm)
 {
     fsm->ring_head = 0;
     fsm->ring_count = 0;
+}
+
+bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose, float detection_confidence)
+{
+    float confidence;
+
+    if (pose == NULL || !pose->present) {
+        return false;
+    }
+
+    confidence = detection_confidence < pose->avg_confidence
+                     ? detection_confidence
+                     : pose->avg_confidence;
+    if (confidence < 0.35f) {
+        return false;
+    }
+    if (pose->shoulder_width < 0.06f || pose->shoulder_width > 0.95f) {
+        return false;
+    }
+    if (pose->neck_dy < -0.60f || pose->neck_dy > 0.90f) {
+        return false;
+    }
+    if (pose->center_x < -0.05f || pose->center_x > 1.05f ||
+        pose->center_y < -0.05f || pose->center_y > 1.05f) {
+        return false;
+    }
+    return true;
 }
 
 bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, FsmState* out_state)

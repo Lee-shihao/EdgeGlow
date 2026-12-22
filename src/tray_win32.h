@@ -18,12 +18,14 @@ enum EdgeGlowCommand : UINT {
     EG_CMD_TEST_SOLID = 11,
     EG_CMD_OPEN_LOG_DIR = 12,
     EG_CMD_EXPORT_DIAG = 13,
-    EG_CMD_CYCLE_LOG_LEVEL = 14
+    EG_CMD_CYCLE_LOG_LEVEL = 14,
+    EG_CMD_SHOW_PREVIEW = 15
 };
 
 static const UINT EG_TRAY_MESSAGE = WM_APP + 1;
 static const UINT EG_OVERLAY_REFRESH_MESSAGE = WM_APP + 3;
 static const UINT EG_SHOW_PANEL_MESSAGE = WM_APP + 4;
+static const UINT EG_SHOW_PREVIEW_MESSAGE = WM_APP + 5;
 
 void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state);
 void Tray_Shutdown(HWND hwnd);
