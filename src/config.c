@@ -1,0 +1,148 @@
+#include "config.h"
+
+#include <stdlib.h>
+#include <wchar.h>
+#include <windows.h>
+
+#define EG_SECTION_GENERAL      L"General"
+#define EG_SECTION_OVERLAY      L"Overlay"
+#define EG_SECTION_CALIBRATION  L"Calibration"
+
+static wchar_t s_ini_path[MAX_PATH] = L"edgeglow.ini";
+static EdgeGlowConfig s_config;
+
+static int clamp_int(int value, int low, int high)
+{
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+static void write_int(const wchar_t* section, const wchar_t* key, int value)
+{
+    wchar_t buffer[32];
+    (void)swprintf(buffer, 32, L"%d", value);
+    (void)WritePrivateProfileStringW(section, key, buffer, s_ini_path);
+}
+
+static void write_float(const wchar_t* section, const wchar_t* key, float value)
+{
+    wchar_t buffer[64];
+    (void)swprintf(buffer, 64, L"%.5f", value);
+    (void)WritePrivateProfileStringW(section, key, buffer, s_ini_path);
+}
+
+static float read_float(const wchar_t* section, const wchar_t* key,
+                        const wchar_t* default_text, float fallback)
+{
+    wchar_t buffer[64];
+    wchar_t* end = NULL;
+    float value;
+
+    (void)GetPrivateProfileStringW(section, key, default_text,
+                                   buffer, 64, s_ini_path);
+    value = wcstof(buffer, &end);
+    if (end == buffer) {
+        return fallback;
+    }
+    return value;
+}
+
+void Config_Init(void)
+{
+    wchar_t module_path[MAX_PATH];
+    DWORD length = GetModuleFileNameW(NULL, module_path, MAX_PATH);
+
+    if (length > 0 && length < MAX_PATH) {
+        wchar_t* slash = wcsrchr(module_path, L'\\');
+        if (slash != NULL) {
+            slash[1] = L'\0';
+            (void)swprintf(s_ini_path, MAX_PATH, L"%sedgeglow.ini", module_path);
+        }
+    }
+
+    s_config.work_duration_sec = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"WorkDurationSec", 2700, s_ini_path),
+        60, 86400);
+    s_config.rest_duration_sec = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"RestDurationSec", 180, s_ini_path),
+        30, 86400);
+    s_config.sample_interval_sec = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"SampleIntervalSec", 8, s_ini_path),
+        1, 300);
+
+    s_config.glow_color_rgb = GetPrivateProfileIntW(
+        EG_SECTION_OVERLAY, L"GlowColorRGB", 15412525, s_ini_path);
+    s_config.min_width_px = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MinWidthPx", 16, s_ini_path),
+        1, 200);
+    s_config.max_width_px = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxWidthPx", 40, s_ini_path),
+        1, 400);
+    s_config.max_alpha = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxAlpha", 175, s_ini_path),
+        0, 255);
+
+    s_config.has_baseline = GetPrivateProfileIntW(
+        EG_SECTION_CALIBRATION, L"HasBaseline", 0, s_ini_path) != 0;
+    s_config.base_shoulder_width = read_float(
+        EG_SECTION_CALIBRATION, L"BaseShoulderWidth", L"0.0", 0.0f);
+    s_config.base_neck_dy = read_float(
+        EG_SECTION_CALIBRATION, L"BaseNeckDy", L"0.0", 0.0f);
+
+    if (s_config.max_width_px < s_config.min_width_px) {
+        s_config.max_width_px = s_config.min_width_px;
+    }
+}
+
+const EdgeGlowConfig* Config_Get(void)
+{
+    return &s_config;
+}
+
+const wchar_t* Config_GetIniPath(void)
+{
+    return s_ini_path;
+}
+
+bool Config_WriteAll(void)
+{
+    BOOL ok = TRUE;
+
+    ok = ok && WritePrivateProfileStringW(EG_SECTION_GENERAL, NULL, NULL, s_ini_path);
+    ok = ok && WritePrivateProfileStringW(EG_SECTION_OVERLAY, NULL, NULL, s_ini_path);
+    ok = ok && WritePrivateProfileStringW(EG_SECTION_CALIBRATION, NULL, NULL, s_ini_path);
+    if (!ok) {
+        return false;
+    }
+
+    write_int(EG_SECTION_GENERAL, L"WorkDurationSec", s_config.work_duration_sec);
+    write_int(EG_SECTION_GENERAL, L"RestDurationSec", s_config.rest_duration_sec);
+    write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec);
+
+    write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", s_config.glow_color_rgb);
+    write_int(EG_SECTION_OVERLAY, L"MinWidthPx", s_config.min_width_px);
+    write_int(EG_SECTION_OVERLAY, L"MaxWidthPx", s_config.max_width_px);
+    write_int(EG_SECTION_OVERLAY, L"MaxAlpha", s_config.max_alpha);
+
+    write_int(EG_SECTION_CALIBRATION, L"HasBaseline", s_config.has_baseline ? 1 : 0);
+    write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", s_config.base_shoulder_width);
+    write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", s_config.base_neck_dy);
+    return true;
+}
+
+bool Config_WriteBaseline(float shoulder_width, float neck_dy)
+{
+    s_config.has_baseline = true;
+    s_config.base_shoulder_width = shoulder_width;
+    s_config.base_neck_dy = neck_dy;
+
+    write_int(EG_SECTION_CALIBRATION, L"HasBaseline", 1);
+    write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", shoulder_width);
+    write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", neck_dy);
+    return true;
+}

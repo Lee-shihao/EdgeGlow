@@ -1,0 +1,117 @@
+cmake_minimum_required(VERSION 3.20)
+
+project(EdgeGlow
+    VERSION 1.0.0
+    DESCRIPTION "Windows native ambient edge-glow sedentary reminder"
+    LANGUAGES C CXX)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# MSVC: /MT (and /MTd for Debug) via the canonical CMake runtime property.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+option(ENABLE_ONNX_MOCK
+       "Compile with simulated pose keypoints when the ONNX Runtime SDK is absent"
+       ON)
+
+add_executable(EdgeGlow WIN32
+    src/main.cpp
+    src/camera_mf.cpp
+    src/inference.cpp
+    src/overlay_win32.cpp
+    src/tray_win32.cpp
+    src/config.c
+    src/fatigue_fsm.c
+    src/resource.rc
+)
+
+set_target_properties(EdgeGlow PROPERTIES
+    WIN32_EXECUTABLE TRUE
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+target_include_directories(EdgeGlow PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+)
+
+target_compile_definitions(EdgeGlow PRIVATE
+    UNICODE
+    _UNICODE
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+    _CRT_SECURE_NO_WARNINGS
+)
+
+if(MSVC)
+    # Release/RelWithDebInfo keep /O2; Debug uses /Od /Zi for source-level stepping.
+    target_compile_options(EdgeGlow PRIVATE
+        $<$<CONFIG:Debug>:/Od>
+        $<$<CONFIG:Debug>:/Zi>
+        $<$<NOT:$<CONFIG:Debug>>:/O2>
+        /W4 /permissive- /utf-8 /MP)
+else()
+    # MinGW-w64 path is kept only for local syntax/build validation.
+    target_compile_options(EdgeGlow PRIVATE
+        $<$<CONFIG:Debug>:-O0>
+        $<$<CONFIG:Debug>:-g>
+        $<$<NOT:$<CONFIG:Debug>>:-O2>
+        -Wall -Wextra -Wno-unused-parameter
+        -finput-charset=UTF-8 -fexec-charset=UTF-8)
+    target_link_options(EdgeGlow PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# Win32 system libraries required by Media Foundation, GDI+, tray and session APIs.
+target_link_libraries(EdgeGlow PRIVATE
+    mf mfplat mfreadwrite mfuuid
+    gdiplus wtsapi32 shell32 user32 gdi32
+    ole32 oleaut32 uuid
+)
+
+set(EDGEGLOW_ONNX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime")
+
+if(ENABLE_ONNX_MOCK)
+    target_compile_definitions(EdgeGlow PRIVATE ENABLE_ONNX_MOCK=1)
+    message(STATUS "EdgeGlow: ONNX mock keypoints enabled (no OrtSession will be created)")
+else()
+    if(NOT EXISTS "${EDGEGLOW_ONNX_ROOT}/include/onnxruntime_c_api.h")
+        message(FATAL_ERROR
+            "ONNX Runtime C header not found at ${EDGEGLOW_ONNX_ROOT}/include/onnxruntime_c_api.h. "
+            "Place the SDK there or reconfigure with -DENABLE_ONNX_MOCK=ON.")
+    endif()
+
+    if(MSVC)
+        set(EDGEGLOW_ONNX_IMPORT_LIB "${EDGEGLOW_ONNX_ROOT}/lib/onnxruntime.lib")
+        set(EDGEGLOW_ONNX_RUNTIME_DLL "${EDGEGLOW_ONNX_ROOT}/lib/onnxruntime.dll")
+    else()
+        set(EDGEGLOW_ONNX_IMPORT_LIB "${EDGEGLOW_ONNX_ROOT}/lib/libonnxruntime.dll.a")
+        set(EDGEGLOW_ONNX_RUNTIME_DLL "${EDGEGLOW_ONNX_ROOT}/lib/onnxruntime.dll")
+    endif()
+
+    if(NOT EXISTS "${EDGEGLOW_ONNX_IMPORT_LIB}")
+        message(FATAL_ERROR
+            "ONNX Runtime import library not found: ${EDGEGLOW_ONNX_IMPORT_LIB}")
+    endif()
+
+    target_include_directories(EdgeGlow PRIVATE "${EDGEGLOW_ONNX_ROOT}/include")
+    target_link_libraries(EdgeGlow PRIVATE "${EDGEGLOW_ONNX_IMPORT_LIB}")
+
+    if(EXISTS "${EDGEGLOW_ONNX_RUNTIME_DLL}")
+        add_custom_command(TARGET EdgeGlow POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                    "${EDGEGLOW_ONNX_RUNTIME_DLL}" "$<TARGET_FILE_DIR:EdgeGlow>/onnxruntime.dll")
+    endif()
+endif()
+
+set(EDGEGLOW_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/movenet_lightning.onnx")
+if(EXISTS "${EDGEGLOW_MODEL}")
+    add_custom_command(TARGET EdgeGlow POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${EDGEGLOW_MODEL}" "$<TARGET_FILE_DIR:EdgeGlow>/movenet_lightning.onnx")
+endif()

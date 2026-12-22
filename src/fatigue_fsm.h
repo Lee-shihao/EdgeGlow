@@ -1,0 +1,66 @@
+#ifndef EDGEGLOW_FATIGUE_FSM_H
+#define EDGEGLOW_FATIGUE_FSM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#define EG_KEYPOINT_COUNT 17
+#define EG_STIFFNESS_WINDOW 38
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum FsmState {
+    FSM_NORMAL_WORK = 0,
+    FSM_SLOUCHING = 1,
+    FSM_AWAY_RESTING = 2
+} FsmState;
+
+typedef struct PoseDescriptor {
+    float shoulder_width;   // 双肩归一化像素间距，前倾指标
+    float neck_dy;          // 鼻尖到双肩中点垂直距离，低头指标
+    float center_x;         // 双肩中点 X，僵硬度指标
+    float center_y;         // 双肩中点 Y，僵硬度指标
+    float avg_confidence;   // 七个上半身关键点的平均置信度
+    bool  present;          // 是否在位
+    bool  stretching;       // 是否检测到伸懒腰
+} PoseDescriptor;
+
+typedef struct FatigueFSM {
+    float fatigue_score;
+    float work_duration_sec;
+    float rest_duration_sec;
+    float base_shoulder_width;
+    float base_neck_dy;
+    bool  has_baseline;
+
+    int   away_sample_count;
+    float away_elapsed_sec;
+    FsmState last_state;
+
+    int   ring_head;
+    int   ring_count;
+    float ring_x[EG_STIFFNESS_WINDOW];
+    float ring_y[EG_STIFFNESS_WINDOW];
+} FatigueFSM;
+
+void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_duration_sec);
+void FatigueFSM_Reset(FatigueFSM* fsm);
+void FatigueFSM_SetBaseline(FatigueFSM* fsm, float shoulder_width, float neck_dy);
+float FatigueFSM_GetScore(const FatigueFSM* fsm);
+
+// kp[i][0] = y, kp[i][1] = x, kp[i][2] = score，坐标均归一化到 [0,1]。
+void FatigueFSM_ComputePose(const float kp[EG_KEYPOINT_COUNT][3], PoseDescriptor* out);
+
+// dt 为采样周期（秒）。返回 false 表示入参非法。
+bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, FsmState* out_state);
+
+// 暗光降级：仅按基础速率计时，不做姿态判定。
+void FatigueFSM_TickLowLight(FatigueFSM* fsm, float dt, FsmState* out_state);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* EDGEGLOW_FATIGUE_FSM_H */

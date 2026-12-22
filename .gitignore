@@ -1,0 +1,47 @@
+# ---- CMake / build output ----
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+CTestTestfile.cmake
+install_manifest.txt
+Testing/
+Makefile
+build.ninja
+compile_commands.json
+
+# ---- Compiled artifacts ----
+*.obj
+*.o
+*.a
+*.res
+*.ilk
+*.pdb
+*.exe
+*.tlog
+*.lastbuildstate
+*.idb
+
+# ---- MSVC / IDE ----
+.vs/
+*.suo
+*.user
+*.VC.db
+*.VC.opendb
+.vscode/
+.idea/
+
+# ---- OS files ----
+Thumbs.db
+desktop.ini
+Desktop.ini
+
+# ---- Local runtime state ----
+edgeglow.ini
+
+# ---- Python helper caches ----
+__pycache__/
+*.pyc
