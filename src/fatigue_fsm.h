@@ -18,14 +18,22 @@ typedef enum FsmState {
 } FsmState;
 
 typedef struct PoseDescriptor {
-    float shoulder_width;   // 双肩归一化像素间距，前倾指标
+    float shoulder_width;   // 双肩归一化间距，前倾指标
     float neck_dy;          // 鼻尖到双肩中点垂直距离，低头指标
     float center_x;         // 双肩中点 X，僵硬度指标
     float center_y;         // 双肩中点 Y，僵硬度指标
+    float nose_x;           // 鼻尖 X，僵硬度辅助特征
+    float nose_y;           // 鼻尖 Y，僵硬度辅助特征
     float avg_confidence;   // 七个上半身关键点的平均置信度
     bool  present;          // 是否在位
     bool  stretching;       // 是否检测到伸懒腰
 } PoseDescriptor;
+
+typedef struct FatigueFlags {
+    bool leaning;
+    bool head_down;
+    bool stiff;
+} FatigueFlags;
 
 typedef struct FatigueFSM {
     float fatigue_score;
@@ -38,11 +46,15 @@ typedef struct FatigueFSM {
     int   away_sample_count;
     float away_elapsed_sec;
     FsmState last_state;
+    FatigueFlags last_flags;
 
     int   ring_head;
     int   ring_count;
     float ring_x[EG_STIFFNESS_WINDOW];
     float ring_y[EG_STIFFNESS_WINDOW];
+    float ring_nose_x[EG_STIFFNESS_WINDOW];
+    float ring_nose_y[EG_STIFFNESS_WINDOW];
+    float ring_shoulder_w[EG_STIFFNESS_WINDOW];
 } FatigueFSM;
 
 void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_duration_sec);

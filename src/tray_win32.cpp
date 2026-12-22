@@ -1,13 +1,15 @@
 #include "tray_win32.h"
 
 #include "config.h"
+#include "diagnostics.h"
+#include "logger/logger.h"
 #include "resource.h"
-#include "shared_state.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cwchar>
+#include <string>
 
 #include <shellapi.h>
 #include <wtsapi32.h>
@@ -16,18 +18,9 @@ namespace {
 
 const UINT kTrayIconId = 1;
 
-const UINT kCmdStatus = 1;
-const UINT kCmdCalibrate = 2;
-const UINT kCmdTestGlow = 3;
-const UINT kCmdReset = 4;
-const UINT kCmdPause30 = 5;
-const UINT kCmdPause60 = 6;
-const UINT kCmdResume = 7;
-const UINT kCmdAutoStart = 8;
-const UINT kCmdExit = 9;
-
 const UINT_PTR kTimerTestGlow = 1001;
 const UINT_PTR kTimerCalibrateDelay = 1002;
+const UINT_PTR kTimerTestSolid = 1003;
 
 const long long kPause30Sec = 30LL * 60LL;
 const long long kPause60Sec = 60LL * 60LL;
@@ -73,6 +66,7 @@ void SetAutoStartEnabled(bool enable)
                                         REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
                                         nullptr, &key, nullptr);
     if (opened != ERROR_SUCCESS) {
+        LOG_ERROR(L"AutoStart: RegCreateKeyExW failed (%ld)", opened);
         return;
     }
 
@@ -81,13 +75,23 @@ void SetAutoStartEnabled(bool enable)
         const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
         if (length > 0 && length < MAX_PATH) {
             wchar_t command[MAX_PATH + 4] = {};
-            (void)swprintf(command, MAX_PATH + 4, L"\"%s\"", modulePath);
+            (void)swprintf(command, MAX_PATH + 4, L"\"%ls\"", modulePath);
             const DWORD bytes = static_cast<DWORD>((wcslen(command) + 1) * sizeof(wchar_t));
-            (void)RegSetValueExW(key, kRunValue, 0, REG_SZ,
-                                 reinterpret_cast<const BYTE*>(command), bytes);
+            const LONG result = RegSetValueExW(key, kRunValue, 0, REG_SZ,
+                                               reinterpret_cast<const BYTE*>(command), bytes);
+            if (result != ERROR_SUCCESS) {
+                LOG_ERROR(L"AutoStart: RegSetValueExW failed (%ld)", result);
+            } else {
+                LOG_INFO(L"AutoStart enabled: %ls", command);
+            }
         }
     } else {
-        (void)RegDeleteValueW(key, kRunValue);
+        const LONG result = RegDeleteValueW(key, kRunValue);
+        if (result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND) {
+            LOG_INFO(L"AutoStart disabled");
+        } else {
+            LOG_ERROR(L"AutoStart: RegDeleteValueW failed (%ld)", result);
+        }
     }
     RegCloseKey(key);
 }
@@ -99,8 +103,117 @@ void RefreshTooltip()
     }
     NOTIFYICONDATAW tip = g_nid;
     tip.uFlags = NIF_TIP;
-    (void)swprintf(tip.szTip, 128, L"%s", g_statusText);
+    (void)swprintf(tip.szTip, 128, L"%ls", g_statusText);
     (void)Shell_NotifyIconW(NIM_MODIFY, &tip);
+}
+
+bool WriteUtf8File(const wchar_t* path, const std::wstring& text)
+{
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr,
+                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        Log_Win32Error(LOG_LEVEL_WARN, L"Diagnostics: CreateFileW", GetLastError());
+        return false;
+    }
+
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1,
+                                          nullptr, 0, nullptr, nullptr);
+    bool ok = false;
+    if (bytes > 1) {
+        std::string utf8(static_cast<size_t>(bytes), '\0');
+        (void)WideCharToMultiByte(CP_UTF8, 0, text.c_str(), -1,
+                                  &utf8[0], bytes, nullptr, nullptr);
+        DWORD written = 0;
+        ok = WriteFile(file, utf8.data(), static_cast<DWORD>(bytes - 1), &written, nullptr) != FALSE;
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+void ExportDiagnostics(HWND hwnd, SharedState* state)
+{
+    const wchar_t* baseDir = Log_GetBaseDirectory();
+    if (baseDir == nullptr || baseDir[0] == L'\0') {
+        LOG_ERROR(L"Diagnostics export failed: base directory unavailable");
+        return;
+    }
+
+    SYSTEMTIME now = {};
+    GetLocalTime(&now);
+    wchar_t destDir[MAX_PATH] = {};
+    (void)swprintf(destDir, MAX_PATH,
+                   L"%ls\\diagnostics\\EdgeGlow_diag_%04u%02u%02u_%02u%02u%02u",
+                   baseDir, now.wYear, now.wMonth, now.wDay,
+                   now.wHour, now.wMinute, now.wSecond);
+    if (!Log_EnsureDirectory(destDir)) {
+        LOG_ERROR(L"Diagnostics export failed: cannot create %ls", destDir);
+        return;
+    }
+
+    const wchar_t* currentLog = Log_GetCurrentFilePath();
+    if (currentLog != nullptr && currentLog[0] != L'\0') {
+        wchar_t logDest[MAX_PATH] = {};
+        (void)swprintf(logDest, MAX_PATH, L"%ls\\edgeglow.log", destDir);
+        if (!CopyFileW(currentLog, logDest, FALSE)) {
+            Log_Win32Error(LOG_LEVEL_WARN, L"Diagnostics: copy log file", GetLastError());
+        }
+    }
+
+    const wchar_t* iniPath = Config_GetIniPath();
+    if (iniPath != nullptr && iniPath[0] != L'\0' &&
+        GetFileAttributesW(iniPath) != INVALID_FILE_ATTRIBUTES) {
+        wchar_t iniDest[MAX_PATH] = {};
+        (void)swprintf(iniDest, MAX_PATH, L"%ls\\edgeglow.ini", destDir);
+        if (!CopyFileW(iniPath, iniDest, FALSE)) {
+            Log_Win32Error(LOG_LEVEL_WARN, L"Diagnostics: copy ini file", GetLastError());
+        }
+    }
+
+    wchar_t summaryPath[MAX_PATH] = {};
+    (void)swprintf(summaryPath, MAX_PATH, L"%ls\\summary.txt", destDir);
+    const std::wstring summary = BuildDiagnosticsText(state);
+    (void)WriteUtf8File(summaryPath, summary);
+
+    LOG_INFO(L"Diagnostics exported to %ls", destDir);
+
+    const HINSTANCE result = ShellExecuteW(hwnd, L"open", destDir, nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        LOG_WARN(L"Diagnostics: ShellExecuteW failed to open %ls", destDir);
+    }
+}
+
+void OpenLogDirectory(HWND hwnd)
+{
+    const wchar_t* logDir = Log_GetDirectory();
+    if (logDir == nullptr || logDir[0] == L'\0') {
+        LOG_WARN(L"Open log directory failed: directory unavailable");
+        return;
+    }
+    (void)Log_EnsureDirectory(logDir);
+    const HINSTANCE result = ShellExecuteW(hwnd, L"open", logDir, nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        LOG_WARN(L"Open log directory failed: ShellExecuteW error");
+    }
+}
+
+void CycleLogLevel()
+{
+    const int next = ((int)Log_GetLevel() + 1) % 5;
+    Log_SetLevel(static_cast<LogLevel>(next));
+    (void)Config_SaveLogLevel(next);
+    LOG_INFO(L"Log level changed to %ls", Log_GetLevelName());
+}
+
+void ApplyResumeState(SharedState* state)
+{
+    if (state == nullptr) {
+        return;
+    }
+    if (g_userPaused.load()) {
+        state->current_state.store(AppState::PAUSED_MANUAL);
+    } else {
+        state->current_state.store(AppState::NORMAL_WORK);
+    }
 }
 
 void ShowTrayMenu(HWND hwnd)
@@ -115,26 +228,36 @@ void ShowTrayMenu(HWND hwnd)
         return;
     }
 
-    (void)AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, kCmdStatus, g_statusText);
+    (void)AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, EG_CMD_STATUS, g_statusText);
     (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    (void)AppendMenuW(menu, MF_STRING, kCmdCalibrate, L"校准标准坐姿");
-    (void)AppendMenuW(menu, MF_STRING, kCmdTestGlow, L"测试边缘红光 (3秒)");
-    (void)AppendMenuW(menu, MF_STRING, kCmdReset, L"重置当前疲劳值");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_OPEN_PANEL, L"打开状态面板");
+    (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_CALIBRATE, L"校准标准坐姿");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_TEST_GLOW, L"测试边缘红光 (3秒)");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_TEST_SOLID, L"测试纯红边框 (3秒)");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_RESET, L"重置当前疲劳值");
 
     HMENU pauseMenu = CreatePopupMenu();
     if (pauseMenu != nullptr) {
-        (void)AppendMenuW(pauseMenu, MF_STRING, kCmdPause30, L"暂停 30 分钟");
-        (void)AppendMenuW(pauseMenu, MF_STRING, kCmdPause60, L"暂停 1 小时");
+        (void)AppendMenuW(pauseMenu, MF_STRING, EG_CMD_PAUSE_30, L"暂停 30 分钟");
+        (void)AppendMenuW(pauseMenu, MF_STRING, EG_CMD_PAUSE_60, L"暂停 1 小时");
         (void)AppendMenuW(pauseMenu, MF_SEPARATOR, 0, nullptr);
-        (void)AppendMenuW(pauseMenu, MF_STRING, kCmdResume, L"恢复运行");
+        (void)AppendMenuW(pauseMenu, MF_STRING, EG_CMD_RESUME, L"恢复运行");
         (void)AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(pauseMenu), L"暂停提醒");
     }
 
     (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     (void)AppendMenuW(menu, IsAutoStartEnabled() ? MF_CHECKED : MF_UNCHECKED,
-                      kCmdAutoStart, L"开机自动启动");
+                      EG_CMD_AUTOSTART, L"开机自动启动");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_OPEN_LOG_DIR, L"打开日志目录");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_EXPORT_DIAG, L"导出诊断包");
+
+    wchar_t levelLabel[64] = {};
+    (void)swprintf(levelLabel, 64, L"日志级别: %ls (点击切换)", Log_GetLevelName());
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_CYCLE_LOG_LEVEL, levelLabel);
+
     (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    (void)AppendMenuW(menu, MF_STRING, kCmdExit, L"退出");
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_EXIT, L"退出");
 
     (void)SetForegroundWindow(hwnd);
     (void)TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN,
@@ -147,7 +270,6 @@ void ShowTrayMenu(HWND hwnd)
 
 void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state)
 {
-    (void)hInst;
     g_state = state;
     g_iconAdded = false;
 
@@ -157,10 +279,18 @@ void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state)
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = EG_TRAY_MESSAGE;
     g_nid.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
-    (void)swprintf(g_nid.szTip, 128, L"%s", g_statusText);
+    (void)swprintf(g_nid.szTip, 128, L"%ls", g_statusText);
 
+    SetLastError(0);
     g_iconAdded = Shell_NotifyIconW(NIM_ADD, &g_nid) != FALSE;
-    (void)WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+    if (!g_iconAdded) {
+        Log_Win32Error(LOG_LEVEL_ERROR, L"Tray Shell_NotifyIconW(NIM_ADD)", GetLastError());
+    }
+
+    if (!WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)) {
+        Log_Win32Error(LOG_LEVEL_WARN, L"Tray WTSRegisterSessionNotification", GetLastError());
+    }
+    LOG_INFO(L"Tray initialized (icon=%d)", g_iconAdded ? 1 : 0);
 }
 
 void Tray_Shutdown(HWND hwnd)
@@ -171,46 +301,78 @@ void Tray_Shutdown(HWND hwnd)
         g_iconAdded = false;
     }
     g_state = nullptr;
+    LOG_INFO(L"Tray shutdown");
 }
 
 void Tray_OnTrayIconMessage(HWND hwnd, LPARAM lParam)
 {
     if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
         ShowTrayMenu(hwnd);
+    } else if (lParam == WM_LBUTTONDBLCLK) {
+        (void)PostMessageW(hwnd, EG_SHOW_PANEL_MESSAGE, 0, 0);
     }
 }
 
 void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
 {
-    switch (LOWORD(wParam)) {
-    case kCmdCalibrate:
-        // 延迟 2 秒等待用户摆好标准坐姿，再由 Worker 线程采样。
+    const UINT command = LOWORD(wParam);
+    switch (command) {
+    case EG_CMD_CALIBRATE:
+        LOG_INFO(L"User command: calibrate standard sitting pose");
+        state->calib_status.store(1);
         (void)SetTimer(hwnd, kTimerCalibrateDelay, 2000, nullptr);
         break;
-    case kCmdTestGlow:
+    case EG_CMD_TEST_GLOW:
+        LOG_INFO(L"User command: test edge glow (3s)");
         state->test_glow_active.store(true);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         (void)SetTimer(hwnd, kTimerTestGlow, 3000, nullptr);
+        LOG_INFO(L"Test glow requested: flag set, refresh message posted");
         break;
-    case kCmdReset:
+    case EG_CMD_TEST_SOLID:
+        LOG_INFO(L"User command: test solid red border (3s)");
+        state->test_solid_active.store(true);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        (void)SetTimer(hwnd, kTimerTestSolid, 3000, nullptr);
+        break;
+    case EG_CMD_RESET:
+        LOG_INFO(L"User command: reset fatigue score");
         state->reset_request.store(true);
         break;
-    case kCmdPause30:
-    case kCmdPause60: {
-        const long long seconds = (LOWORD(wParam) == kCmdPause30) ? kPause30Sec : kPause60Sec;
+    case EG_CMD_PAUSE_30:
+    case EG_CMD_PAUSE_60: {
+        const long long seconds = (command == EG_CMD_PAUSE_30) ? kPause30Sec : kPause60Sec;
         g_pauseUntilTicks.store(NowTicks() + seconds);
         g_userPaused.store(true);
         state->current_state.store(AppState::PAUSED_MANUAL);
+        LOG_INFO(L"User paused reminders for %lld minutes", seconds / 60);
         break;
     }
-    case kCmdResume:
+    case EG_CMD_RESUME:
         g_pauseUntilTicks.store(0);
         g_userPaused.store(false);
-        state->current_state.store(AppState::NORMAL_WORK);
+        if (!g_systemSuspended.load()) {
+            state->current_state.store(AppState::NORMAL_WORK);
+        }
+        LOG_INFO(L"User resumed reminders");
         break;
-    case kCmdAutoStart:
+    case EG_CMD_AUTOSTART:
         SetAutoStartEnabled(!IsAutoStartEnabled());
         break;
-    case kCmdExit:
+    case EG_CMD_OPEN_PANEL:
+        (void)PostMessageW(hwnd, EG_SHOW_PANEL_MESSAGE, 0, 0);
+        break;
+    case EG_CMD_OPEN_LOG_DIR:
+        OpenLogDirectory(hwnd);
+        break;
+    case EG_CMD_EXPORT_DIAG:
+        ExportDiagnostics(hwnd, state);
+        break;
+    case EG_CMD_CYCLE_LOG_LEVEL:
+        CycleLogLevel();
+        break;
+    case EG_CMD_EXIT:
+        LOG_INFO(L"User command: exit");
         state->is_running.store(false);
         (void)PostMessageW(hwnd, WM_CLOSE, 0, 0);
         break;
@@ -224,9 +386,17 @@ void Tray_OnTimer(HWND hwnd, WPARAM wParam, SharedState* state)
     if (wParam == kTimerTestGlow) {
         (void)KillTimer(hwnd, kTimerTestGlow);
         state->test_glow_active.store(false);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        LOG_INFO(L"Test glow ended (3s elapsed)");
+    } else if (wParam == kTimerTestSolid) {
+        (void)KillTimer(hwnd, kTimerTestSolid);
+        state->test_solid_active.store(false);
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        LOG_INFO(L"Test solid red border ended (3s elapsed)");
     } else if (wParam == kTimerCalibrateDelay) {
         (void)KillTimer(hwnd, kTimerCalibrateDelay);
         state->calibrate_request.store(true);
+        LOG_INFO(L"Calibration capture requested");
     }
 }
 
@@ -238,15 +408,18 @@ void Tray_OnSessionChange(HWND hwnd, WPARAM wParam, SharedState* state)
         g_suspendTicks.store(NowTicks());
         g_systemSuspended.store(true);
         state->current_state.store(AppState::PAUSED_SYSTEM);
+        LOG_INFO(L"Session locked: timers suspended");
         break;
     case WTS_SESSION_UNLOCK: {
         const long long elapsed = NowTicks() - g_suspendTicks.load();
+        LOG_INFO(L"Session unlocked after %lld seconds", elapsed);
         if (g_systemSuspended.load() &&
             elapsed >= static_cast<long long>(Config_Get()->rest_duration_sec)) {
             state->reset_request.store(true);
+            LOG_INFO(L"Lock duration exceeded rest threshold: fatigue reset requested");
         }
         g_systemSuspended.store(false);
-        state->current_state.store(AppState::NORMAL_WORK);
+        ApplyResumeState(state);
         break;
     }
     default:
@@ -262,15 +435,18 @@ bool Tray_OnPowerBroadcast(HWND hwnd, WPARAM wParam, SharedState* state)
         g_suspendTicks.store(NowTicks());
         g_systemSuspended.store(true);
         state->current_state.store(AppState::PAUSED_SYSTEM);
+        LOG_INFO(L"System suspend: timers frozen");
         return TRUE;
     case PBT_APMRESUMEAUTOMATIC: {
         const long long elapsed = NowTicks() - g_suspendTicks.load();
+        LOG_INFO(L"System resumed after %lld seconds", elapsed);
         if (g_systemSuspended.load() &&
             elapsed >= static_cast<long long>(Config_Get()->rest_duration_sec)) {
             state->reset_request.store(true);
+            LOG_INFO(L"Suspend duration exceeded rest threshold: fatigue reset requested");
         }
         g_systemSuspended.store(false);
-        state->current_state.store(AppState::NORMAL_WORK);
+        ApplyResumeState(state);
         return TRUE;
     }
     default:
@@ -285,7 +461,7 @@ bool Tray_IsUserPaused()
     }
     if (NowTicks() >= g_pauseUntilTicks.load()) {
         g_userPaused.store(false);
-        if (g_state != nullptr) {
+        if (g_state != nullptr && !g_systemSuspended.load()) {
             g_state->current_state.store(AppState::NORMAL_WORK);
         }
         return false;
@@ -293,10 +469,17 @@ bool Tray_IsUserPaused()
     return true;
 }
 
-void Tray_UpdateStatusText(float score, const wchar_t* posture)
+bool Tray_IsSystemSuspended()
+{
+    return g_systemSuspended.load();
+}
+
+void Tray_UpdateStatusText(float score, const wchar_t* posture,
+                           RuntimeStatus runtime, bool mock_mode)
 {
     const int percent = static_cast<int>(score > 0.0f ? score : 0.0f);
-    (void)swprintf(g_statusText, 128, L"EdgeGlow 运行中 | 疲劳度: %d%% | 姿态: %s",
-                   percent, posture == nullptr ? L"未知" : posture);
+    (void)swprintf(g_statusText, 128, L"EdgeGlow | 疲劳度: %d%% | 姿态: %ls | %ls%ls",
+                   percent, posture != nullptr ? posture : L"未知",
+                   RuntimeStatusText(runtime), mock_mode ? L" | MOCK" : L"");
     RefreshTooltip();
 }

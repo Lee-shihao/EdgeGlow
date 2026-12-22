@@ -15,6 +15,15 @@ enum class AppState : uint8_t {
     LOW_LIGHT_FALLBACK    // 暗光环境降级为纯计时模式
 };
 
+enum class RuntimeStatus : uint8_t {
+    STARTING = 0,
+    RUNNING,
+    CAMERA_ERROR,
+    MODEL_ERROR,
+    INFERENCE_ERROR,
+    STOPPED
+};
+
 struct PoseMetrics {
     float shoulder_width_px;   // 双肩像素间距（衡量前倾距离）
     float nose_to_shoulder_dy; // 鼻尖到双肩中点的垂直距离（衡量低头程度）
@@ -23,16 +32,107 @@ struct PoseMetrics {
     float avg_confidence;      // 关键点平均置信度
 };
 
+struct DebugKeypoint {
+    float x = 0.0f;
+    float y = 0.0f;
+    float score = 0.0f;
+};
+
+struct Telemetry {
+    bool mock_mode = false;
+    int camera_status = -1;
+    float avg_luma = 0.0f;
+    float capture_ms = 0.0f;
+    float inference_ms = 0.0f;
+    float overlay_ms = 0.0f;
+    float shoulder_width = 0.0f;
+    float neck_dy = 0.0f;
+    float center_x = 0.0f;
+    float center_y = 0.0f;
+    float avg_confidence = 0.0f;
+    bool present = false;
+    bool stretching = false;
+    bool leaning = false;
+    bool head_down = false;
+    bool stiff = false;
+    bool low_light = false;
+    bool overlay_visible = false;
+    bool overlay_last_ok = false;
+    bool fullscreen_suppressed = false;
+    int overlay_monitor_count = 0;
+    unsigned long last_error_code = 0;
+    wchar_t last_error[160] = {};
+    unsigned long long last_sample_tick_ms = 0;
+    DebugKeypoint keypoints[7] = {};
+};
+
 struct SharedState {
     std::atomic<AppState> current_state{AppState::NORMAL_WORK};
     std::atomic<float>    fatigue_score{0.0f};      // 0.0 ~ 100.0 (超过 100 继续累加用于增强光晕)
     std::atomic<bool>     calibrate_request{false}; // UI 线程置位，Worker 线程执行基准坐姿校准
     std::atomic<bool>     reset_request{false};     // UI 线程置位，手动清零疲劳值
     std::atomic<bool>     test_glow_active{false};  // UI 线程预览 3 秒红光标志
+    std::atomic<bool>     test_solid_active{false}; // 固定纯红边框诊断测试标志
     std::atomic<bool>     is_running{true};         // 进程退出标志
+
+    // 运行状态与诊断遥测
+    std::atomic<uint8_t>  runtime_status{static_cast<uint8_t>(RuntimeStatus::STARTING)};
+    std::atomic<int>      calib_status{0}; // 0 空闲, 1 等待采样, 2 成功, 3 无有效姿态, 4 配置写入失败
 
     // 校准基准值（受 SRWLOCK 保护）
     SRWLOCK               calib_lock = SRWLOCK_INIT;
     PoseMetrics           baseline_pose{};
     bool                  has_baseline = false;
+
+    // 供 UI/调试面板读取的最近一次采样快照（受 SRWLOCK 保护）
+    SRWLOCK               telemetry_lock = SRWLOCK_INIT;
+    Telemetry             telemetry{};
 };
+
+inline bool IsMockBuild()
+{
+#ifdef ENABLE_ONNX_MOCK
+    return true;
+#else
+    return false;
+#endif
+}
+
+inline const wchar_t* AppStateText(AppState state)
+{
+    switch (state) {
+    case AppState::NORMAL_WORK:        return L"正常";
+    case AppState::SLOUCHING:          return L"不良姿态";
+    case AppState::AWAY_RESTING:       return L"离开恢复";
+    case AppState::PAUSED_MANUAL:      return L"手动暂停";
+    case AppState::PAUSED_MEETING:     return L"会议占用";
+    case AppState::PAUSED_SYSTEM:      return L"系统挂起";
+    case AppState::LOW_LIGHT_FALLBACK: return L"暗光计时";
+    default:                           return L"未知";
+    }
+}
+
+inline const wchar_t* RuntimeStatusText(RuntimeStatus status)
+{
+    switch (status) {
+    case RuntimeStatus::STARTING:        return L"启动中";
+    case RuntimeStatus::RUNNING:         return L"运行中";
+    case RuntimeStatus::CAMERA_ERROR:    return L"摄像头异常";
+    case RuntimeStatus::MODEL_ERROR:     return L"模型异常";
+    case RuntimeStatus::INFERENCE_ERROR: return L"推理异常";
+    case RuntimeStatus::STOPPED:         return L"已停止";
+    default:                             return L"未知";
+    }
+}
+
+inline const wchar_t* CalibStatusText(int status)
+{
+    switch (status) {
+    case 0:  return L"未校准";
+    case 1:  return L"等待采样...";
+    case 2:  return L"校准成功";
+    case 3:  return L"校准失败：未检测到有效姿态";
+    case 4:  return L"校准失败：配置写入失败";
+    default: return L"未知";
+    }
+}

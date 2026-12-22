@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include "logger/logger.h"
+
 #include <stdlib.h>
 #include <wchar.h>
 #include <windows.h>
@@ -9,6 +11,7 @@
 #define EG_SECTION_CALIBRATION  L"Calibration"
 
 static wchar_t s_ini_path[MAX_PATH] = L"edgeglow.ini";
+static wchar_t s_fallback_path[MAX_PATH] = L"";
 static EdgeGlowConfig s_config;
 
 static int clamp_int(int value, int low, int high)
@@ -22,18 +25,51 @@ static int clamp_int(int value, int low, int high)
     return value;
 }
 
-static void write_int(const wchar_t* section, const wchar_t* key, int value)
+static void copy_wide(wchar_t* destination, size_t capacity, const wchar_t* source)
+{
+    if (destination == NULL || capacity == 0) {
+        return;
+    }
+    wcsncpy(destination, source != NULL ? source : L"", capacity - 1);
+    destination[capacity - 1] = L'\0';
+}
+
+static bool write_string(const wchar_t* section, const wchar_t* key, const wchar_t* value)
+{
+    if (WritePrivateProfileStringW(section, key, value, s_ini_path)) {
+        return true;
+    }
+
+    const DWORD first_error = GetLastError();
+    Log_Win32Error(LOG_LEVEL_WARN, L"Config WritePrivateProfileStringW", first_error);
+
+    if (s_fallback_path[0] != L'\0' && wcscmp(s_ini_path, s_fallback_path) != 0) {
+        const wchar_t* base_dir = Log_GetBaseDirectory();
+        if (base_dir != NULL && base_dir[0] != L'\0') {
+            (void)Log_EnsureDirectory(base_dir);
+        }
+        if (WritePrivateProfileStringW(section, key, value, s_fallback_path)) {
+            copy_wide(s_ini_path, MAX_PATH, s_fallback_path);
+            LOG_WARN(L"Config write fell back to %ls", s_fallback_path);
+            return true;
+        }
+        Log_Win32Error(LOG_LEVEL_ERROR, L"Config WritePrivateProfileStringW(fallback)", GetLastError());
+    }
+    return false;
+}
+
+static bool write_int(const wchar_t* section, const wchar_t* key, int value)
 {
     wchar_t buffer[32];
     (void)swprintf(buffer, 32, L"%d", value);
-    (void)WritePrivateProfileStringW(section, key, buffer, s_ini_path);
+    return write_string(section, key, buffer);
 }
 
-static void write_float(const wchar_t* section, const wchar_t* key, float value)
+static bool write_float(const wchar_t* section, const wchar_t* key, float value)
 {
     wchar_t buffer[64];
     (void)swprintf(buffer, 64, L"%.5f", value);
-    (void)WritePrivateProfileStringW(section, key, buffer, s_ini_path);
+    return write_string(section, key, buffer);
 }
 
 static float read_float(const wchar_t* section, const wchar_t* key,
@@ -55,14 +91,30 @@ static float read_float(const wchar_t* section, const wchar_t* key,
 void Config_Init(void)
 {
     wchar_t module_path[MAX_PATH];
+    wchar_t exe_ini[MAX_PATH] = L"edgeglow.ini";
     DWORD length = GetModuleFileNameW(NULL, module_path, MAX_PATH);
 
     if (length > 0 && length < MAX_PATH) {
         wchar_t* slash = wcsrchr(module_path, L'\\');
         if (slash != NULL) {
             slash[1] = L'\0';
-            (void)swprintf(s_ini_path, MAX_PATH, L"%sedgeglow.ini", module_path);
+            (void)swprintf(exe_ini, MAX_PATH, L"%lsedgeglow.ini", module_path);
         }
+    }
+
+    s_fallback_path[0] = L'\0';
+    const wchar_t* base_dir = Log_GetBaseDirectory();
+    if (base_dir != NULL && base_dir[0] != L'\0') {
+        (void)swprintf(s_fallback_path, MAX_PATH, L"%ls\\edgeglow.ini", base_dir);
+    }
+
+    /* 优先使用 exe 同级配置（兼容旧版本）；若仅回退位置存在则使用回退位置。 */
+    if (s_fallback_path[0] != L'\0' &&
+        GetFileAttributesW(s_fallback_path) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(exe_ini) == INVALID_FILE_ATTRIBUTES) {
+        copy_wide(s_ini_path, MAX_PATH, s_fallback_path);
+    } else {
+        copy_wide(s_ini_path, MAX_PATH, exe_ini);
     }
 
     s_config.work_duration_sec = clamp_int(
@@ -74,6 +126,9 @@ void Config_Init(void)
     s_config.sample_interval_sec = clamp_int(
         GetPrivateProfileIntW(EG_SECTION_GENERAL, L"SampleIntervalSec", 8, s_ini_path),
         1, 300);
+    s_config.log_level = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"LogLevel", 2, s_ini_path),
+        0, 4);
 
     s_config.glow_color_rgb = GetPrivateProfileIntW(
         EG_SECTION_OVERLAY, L"GlowColorRGB", 15412525, s_ini_path);
@@ -97,6 +152,11 @@ void Config_Init(void)
     if (s_config.max_width_px < s_config.min_width_px) {
         s_config.max_width_px = s_config.min_width_px;
     }
+
+    LOG_INFO(L"Config loaded: ini=%ls work=%d rest=%d sample=%d logLevel=%d baseline=%d",
+             s_ini_path, s_config.work_duration_sec, s_config.rest_duration_sec,
+             s_config.sample_interval_sec, s_config.log_level,
+             s_config.has_baseline ? 1 : 0);
 }
 
 const EdgeGlowConfig* Config_Get(void)
@@ -111,38 +171,53 @@ const wchar_t* Config_GetIniPath(void)
 
 bool Config_WriteAll(void)
 {
-    BOOL ok = TRUE;
+    bool ok = true;
 
-    ok = ok && WritePrivateProfileStringW(EG_SECTION_GENERAL, NULL, NULL, s_ini_path);
-    ok = ok && WritePrivateProfileStringW(EG_SECTION_OVERLAY, NULL, NULL, s_ini_path);
-    ok = ok && WritePrivateProfileStringW(EG_SECTION_CALIBRATION, NULL, NULL, s_ini_path);
-    if (!ok) {
-        return false;
-    }
+    ok = write_int(EG_SECTION_GENERAL, L"WorkDurationSec", s_config.work_duration_sec) && ok;
+    ok = write_int(EG_SECTION_GENERAL, L"RestDurationSec", s_config.rest_duration_sec) && ok;
+    ok = write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec) && ok;
+    ok = write_int(EG_SECTION_GENERAL, L"LogLevel", s_config.log_level) && ok;
 
-    write_int(EG_SECTION_GENERAL, L"WorkDurationSec", s_config.work_duration_sec);
-    write_int(EG_SECTION_GENERAL, L"RestDurationSec", s_config.rest_duration_sec);
-    write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec);
+    ok = write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", s_config.glow_color_rgb) && ok;
+    ok = write_int(EG_SECTION_OVERLAY, L"MinWidthPx", s_config.min_width_px) && ok;
+    ok = write_int(EG_SECTION_OVERLAY, L"MaxWidthPx", s_config.max_width_px) && ok;
+    ok = write_int(EG_SECTION_OVERLAY, L"MaxAlpha", s_config.max_alpha) && ok;
 
-    write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", s_config.glow_color_rgb);
-    write_int(EG_SECTION_OVERLAY, L"MinWidthPx", s_config.min_width_px);
-    write_int(EG_SECTION_OVERLAY, L"MaxWidthPx", s_config.max_width_px);
-    write_int(EG_SECTION_OVERLAY, L"MaxAlpha", s_config.max_alpha);
-
-    write_int(EG_SECTION_CALIBRATION, L"HasBaseline", s_config.has_baseline ? 1 : 0);
-    write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", s_config.base_shoulder_width);
-    write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", s_config.base_neck_dy);
-    return true;
+    ok = write_int(EG_SECTION_CALIBRATION, L"HasBaseline", s_config.has_baseline ? 1 : 0) && ok;
+    ok = write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", s_config.base_shoulder_width) && ok;
+    ok = write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", s_config.base_neck_dy) && ok;
+    return ok;
 }
 
 bool Config_WriteBaseline(float shoulder_width, float neck_dy)
 {
+    wchar_t shoulder_text[64];
+    wchar_t neck_text[64];
+    (void)swprintf(shoulder_text, 64, L"%.5f", shoulder_width);
+    (void)swprintf(neck_text, 64, L"%.5f", neck_dy);
+
+    if (!write_string(EG_SECTION_CALIBRATION, L"HasBaseline", L"1")) {
+        return false;
+    }
+    if (!write_string(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", shoulder_text)) {
+        return false;
+    }
+    if (!write_string(EG_SECTION_CALIBRATION, L"BaseNeckDy", neck_text)) {
+        return false;
+    }
+
     s_config.has_baseline = true;
     s_config.base_shoulder_width = shoulder_width;
     s_config.base_neck_dy = neck_dy;
-
-    write_int(EG_SECTION_CALIBRATION, L"HasBaseline", 1);
-    write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", shoulder_width);
-    write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", neck_dy);
     return true;
+}
+
+bool Config_SaveLogLevel(int log_level)
+{
+    const int clamped = clamp_int(log_level, 0, 4);
+    const bool ok = write_int(EG_SECTION_GENERAL, L"LogLevel", clamped);
+    if (ok) {
+        s_config.log_level = clamped;
+    }
+    return ok;
 }

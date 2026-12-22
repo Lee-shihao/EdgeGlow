@@ -1,6 +1,7 @@
 # ---- CMake / build output ----
 /build/
 /build-*/
+/build_check/
 /cmake-build-*/
 /out/
 CMakeCache.txt

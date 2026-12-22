@@ -17,8 +17,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(ENABLE_ONNX_MOCK
-       "Compile with simulated pose keypoints when the ONNX Runtime SDK is absent"
-       ON)
+       "Development build: compile with simulated pose keypoints (NOT for release)"
+       OFF)
 
 add_executable(EdgeGlow WIN32
     src/main.cpp
@@ -26,8 +26,11 @@ add_executable(EdgeGlow WIN32
     src/inference.cpp
     src/overlay_win32.cpp
     src/tray_win32.cpp
+    src/status_window.cpp
+    src/diagnostics.cpp
     src/config.c
     src/fatigue_fsm.c
+    src/logger/logger.cpp
     src/resource.rc
 )
 
@@ -112,6 +115,7 @@ endif()
 set(EDGEGLOW_MODEL "${CMAKE_CURRENT_SOURCE_DIR}/models/movenet_lightning.onnx")
 if(EXISTS "${EDGEGLOW_MODEL}")
     add_custom_command(TARGET EdgeGlow POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:EdgeGlow>/models"
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-                "${EDGEGLOW_MODEL}" "$<TARGET_FILE_DIR:EdgeGlow>/movenet_lightning.onnx")
+                "${EDGEGLOW_MODEL}" "$<TARGET_FILE_DIR:EdgeGlow>/models/movenet_lightning.onnx")
 endif()

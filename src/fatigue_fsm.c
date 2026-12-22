@@ -14,16 +14,18 @@ enum {
     KP_RIGHT_WRIST = 10
 };
 
-#define PRESENCE_CONF     0.35f
-#define STRETCH_CONF      0.50f
-#define DEFAULT_BASE_W    0.20f
-#define DEFAULT_BASE_D    0.12f
-#define LEAN_RATIO        1.15f
-#define HEAD_DOWN_RATIO   0.78f
-#define STIFFNESS_SIGMA   0.008f
-#define BASE_RATE_TOTAL   100.0f
-#define STRETCH_BONUS     15.0f
-#define AWAY_SAMPLES      2
+#define PRESENCE_CONF      0.35f
+#define STRETCH_CONF       0.50f
+#define DEFAULT_BASE_W     0.20f
+#define DEFAULT_BASE_D     0.12f
+#define LEAN_RATIO         1.15f
+#define HEAD_DOWN_RATIO    0.78f
+#define STIFFNESS_CENTER   0.008f
+#define STIFFNESS_NOSE     0.012f
+#define STIFFNESS_SHOULDER 0.010f
+#define BASE_RATE_TOTAL    100.0f
+#define STRETCH_BONUS      15.0f
+#define AWAY_SAMPLES       2
 
 static float clamp_nonnegative(float value)
 {
@@ -64,6 +66,7 @@ void FatigueFSM_Reset(FatigueFSM* fsm)
     fsm->ring_head = 0;
     fsm->ring_count = 0;
     fsm->last_state = FSM_NORMAL_WORK;
+    memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
 }
 
 void FatigueFSM_SetBaseline(FatigueFSM* fsm, float shoulder_width, float neck_dy)
@@ -115,6 +118,8 @@ void FatigueFSM_ComputePose(const float kp[EG_KEYPOINT_COUNT][3], PoseDescriptor
     out->neck_dy = (ly + ry) * 0.5f - nose_y;
     out->center_x = (lx + rx) * 0.5f;
     out->center_y = (ly + ry) * 0.5f;
+    out->nose_x = kp[KP_NOSE][1];
+    out->nose_y = nose_y;
 
     confidence_sum = 0.0f;
     confidence_sum += kp[KP_NOSE][2];
@@ -136,46 +141,51 @@ void FatigueFSM_ComputePose(const float kp[EG_KEYPOINT_COUNT][3], PoseDescriptor
                        lw_y < nose_y && rw_y < nose_y);
 }
 
-static bool RingIsStiff(const FatigueFSM* fsm)
+static double RingStdDev(const float* values)
 {
-    double sum_x = 0.0;
-    double sum_y = 0.0;
-    double sum_xx = 0.0;
-    double sum_yy = 0.0;
-    double mean_x, mean_y;
-    double var_x, var_y;
+    double sum = 0.0;
+    double sum_sq = 0.0;
     int i;
 
+    for (i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
+        const double v = (double)values[i];
+        sum += v;
+        sum_sq += v * v;
+    }
+    const double mean = sum / (double)EG_STIFFNESS_WINDOW;
+    double variance = sum_sq / (double)EG_STIFFNESS_WINDOW - mean * mean;
+    if (variance < 0.0) {
+        variance = 0.0;
+    }
+    return sqrt(variance);
+}
+
+static bool RingIsStiff(const FatigueFSM* fsm)
+{
     if (fsm->ring_count != EG_STIFFNESS_WINDOW) {
         return false;
     }
+    const double center_sigma = sqrt(
+        RingStdDev(fsm->ring_x) * RingStdDev(fsm->ring_x) +
+        RingStdDev(fsm->ring_y) * RingStdDev(fsm->ring_y));
+    const double nose_sigma = sqrt(
+        RingStdDev(fsm->ring_nose_x) * RingStdDev(fsm->ring_nose_x) +
+        RingStdDev(fsm->ring_nose_y) * RingStdDev(fsm->ring_nose_y));
+    const double shoulder_sigma = RingStdDev(fsm->ring_shoulder_w);
 
-    for (i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        double x = (double)fsm->ring_x[i];
-        double y = (double)fsm->ring_y[i];
-        sum_x += x;
-        sum_y += y;
-        sum_xx += x * x;
-        sum_yy += y * y;
-    }
-
-    mean_x = sum_x / (double)EG_STIFFNESS_WINDOW;
-    mean_y = sum_y / (double)EG_STIFFNESS_WINDOW;
-    var_x = sum_xx / (double)EG_STIFFNESS_WINDOW - mean_x * mean_x;
-    var_y = sum_yy / (double)EG_STIFFNESS_WINDOW - mean_y * mean_y;
-    if (var_x < 0.0) {
-        var_x = 0.0;
-    }
-    if (var_y < 0.0) {
-        var_y = 0.0;
-    }
-    return sqrt(var_x + var_y) < (double)STIFFNESS_SIGMA;
+    return center_sigma < (double)STIFFNESS_CENTER &&
+           nose_sigma < (double)STIFFNESS_NOSE &&
+           shoulder_sigma < (double)STIFFNESS_SHOULDER;
 }
 
-static void RingPush(FatigueFSM* fsm, float x, float y)
+static void RingPush(FatigueFSM* fsm, const PoseDescriptor* pose)
 {
-    fsm->ring_x[fsm->ring_head] = x;
-    fsm->ring_y[fsm->ring_head] = y;
+    const int index = fsm->ring_head;
+    fsm->ring_x[index] = pose->center_x;
+    fsm->ring_y[index] = pose->center_y;
+    fsm->ring_nose_x[index] = pose->nose_x;
+    fsm->ring_nose_y[index] = pose->nose_y;
+    fsm->ring_shoulder_w[index] = pose->shoulder_width;
     fsm->ring_head = (fsm->ring_head + 1) % EG_STIFFNESS_WINDOW;
     if (fsm->ring_count < EG_STIFFNESS_WINDOW) {
         ++fsm->ring_count;
@@ -193,9 +203,9 @@ bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, Fs
     float score;
     float rate;
     FsmState state;
-    bool lean;
-    bool head_down;
-    bool stiff;
+    bool lean = false;
+    bool head_down = false;
+    bool stiff = false;
 
     if (fsm == NULL || pose == NULL || out_state == NULL || dt <= 0.0f) {
         return false;
@@ -203,6 +213,7 @@ bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, Fs
 
     score = fsm->fatigue_score;
     rate = BASE_RATE_TOTAL / fsm->work_duration_sec;
+    memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
 
     if (!pose->present) {
         ++fsm->away_sample_count;
@@ -221,11 +232,26 @@ bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, Fs
     } else {
         fsm->away_sample_count = 0;
         fsm->away_elapsed_sec = 0.0f;
-        RingPush(fsm, pose->center_x, pose->center_y);
+        RingPush(fsm, pose);
 
-        lean = pose->shoulder_width > LEAN_RATIO * base_width(fsm);
-        head_down = pose->neck_dy < HEAD_DOWN_RATIO * base_depth(fsm);
+        const float base_w = base_width(fsm);
+        const float base_d = base_depth(fsm);
+        lean = pose->shoulder_width > LEAN_RATIO * base_w;
+
+        /* 同时使用绝对颈距与相对肩宽比例，降低摄像头距离/角度变化的影响 */
+        head_down = pose->neck_dy < HEAD_DOWN_RATIO * base_d;
+        if (!head_down && base_w > 1.0e-4f && pose->shoulder_width > 1.0e-4f) {
+            const float base_ratio = base_d / base_w;
+            const float ratio = pose->neck_dy / pose->shoulder_width;
+            if (ratio < HEAD_DOWN_RATIO * base_ratio) {
+                head_down = true;
+            }
+        }
         stiff = RingIsStiff(fsm);
+
+        fsm->last_flags.leaning = lean;
+        fsm->last_flags.head_down = head_down;
+        fsm->last_flags.stiff = stiff;
 
         if (pose->stretching) {
             score = clamp_nonnegative(score - STRETCH_BONUS);
@@ -255,6 +281,7 @@ void FatigueFSM_TickLowLight(FatigueFSM* fsm, float dt, FsmState* out_state)
     fsm->away_sample_count = 0;
     fsm->away_elapsed_sec = 0.0f;
     RingClear(fsm);
+    memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
     fsm->last_state = FSM_NORMAL_WORK;
     *out_state = FSM_NORMAL_WORK;
 }

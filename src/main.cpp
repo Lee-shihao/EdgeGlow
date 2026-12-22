@@ -4,8 +4,10 @@
 #include "config.h"
 #include "fatigue_fsm.h"
 #include "inference.h"
+#include "logger/logger.h"
 #include "overlay_win32.h"
 #include "resource.h"
+#include "status_window.h"
 #include "tray_win32.h"
 
 #include <objbase.h>
@@ -16,6 +18,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cwchar>
 
 using namespace Gdiplus;
 
@@ -25,49 +28,96 @@ const wchar_t* kWindowClass = L"EdgeGlowMainWindow";
 const UINT kStatusMessage = WM_APP + 2;
 const UINT_PTR kAnimationTimer = 2001;
 const double kPi = 3.14159265358979323846;
+const DWORD kWorkerExitTimeoutMs = 5000;
+const ULONGLONG kFullscreenLogIntervalMs = 5000;
 
 SharedState g_state;
 HWND g_hwnd = nullptr;
 HINSTANCE g_hinstance = nullptr;
 HANDLE g_workerThread = nullptr;
+HANDLE g_stopEvent = nullptr;
 UINT_PTR g_animationTimerId = 0;
 ULONG_PTR g_gdiplusToken = 0;
-
 alignas(32) uint8_t g_frame[192 * 192 * 3] = {};
+bool g_overlayAvailable = false;
+ULONGLONG g_lastFullscreenLogTick = 0;
 
-const wchar_t* PostureText(AppState state)
+void SetLastErrorTelemetry(SharedState* state, unsigned long code, const wchar_t* message)
 {
-    switch (state) {
-    case AppState::NORMAL_WORK:        return L"良好";
-    case AppState::SLOUCHING:          return L"不良姿态";
-    case AppState::AWAY_RESTING:       return L"已离开";
-    case AppState::PAUSED_MANUAL:      return L"手动暂停";
-    case AppState::PAUSED_MEETING:     return L"会议占用";
-    case AppState::PAUSED_SYSTEM:      return L"系统挂起";
-    case AppState::LOW_LIGHT_FALLBACK: return L"暗光计时";
-    default:                           return L"未知";
+    AcquireSRWLockExclusive(&state->telemetry_lock);
+    state->telemetry.last_error_code = code;
+    wcsncpy(state->telemetry.last_error, message != nullptr ? message : L"", 159);
+    state->telemetry.last_error[159] = L'\0';
+    ReleaseSRWLockExclusive(&state->telemetry_lock);
+}
+
+void UpdateOverlayTelemetry(SharedState* state, float elapsedMs, bool visible,
+                            bool suppressed, int monitorCount)
+{
+    AcquireSRWLockExclusive(&state->telemetry_lock);
+    state->telemetry.overlay_ms = elapsedMs;
+    state->telemetry.overlay_visible = visible;
+    state->telemetry.overlay_last_ok = Overlay_LastRenderSucceeded();
+    state->telemetry.fullscreen_suppressed = suppressed;
+    state->telemetry.overlay_monitor_count = monitorCount;
+    if (!state->telemetry.overlay_last_ok) {
+        state->telemetry.last_error_code = ERROR_GEN_FAILURE;
+        wcsncpy(state->telemetry.last_error, L"Overlay UpdateLayeredWindow failed", 159);
+        state->telemetry.last_error[159] = L'\0';
     }
+    ReleaseSRWLockExclusive(&state->telemetry_lock);
 }
 
 unsigned __stdcall WorkerThread(void* parameter)
 {
     SharedState* state = static_cast<SharedState*>(parameter);
+    LOG_INFO(L"Worker thread started");
     const EdgeGlowConfig* config = Config_Get();
 
-    (void)Camera_InitSubsystem();
-    if (!Inference_Init()) {
+    if (!Camera_InitSubsystem()) {
+        state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::CAMERA_ERROR));
+        SetLastErrorTelemetry(state, ERROR_DLL_INIT_FAILED, L"Camera subsystem init failed");
+        LOG_ERROR(L"Camera subsystem init failed; worker exiting");
+        if (g_hwnd != nullptr) {
+            (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
+        }
         return 0;
     }
+
+    if (!Inference_Init()) {
+        state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::MODEL_ERROR));
+        SetLastErrorTelemetry(state, ERROR_MOD_NOT_FOUND, L"Inference/model init failed");
+        LOG_ERROR(L"Inference init failed; worker exiting");
+        Camera_ShutdownSubsystem();
+        if (g_hwnd != nullptr) {
+            (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
+        }
+        return 0;
+    }
+
+    {
+        AcquireSRWLockExclusive(&state->telemetry_lock);
+        state->telemetry.mock_mode = Inference_IsMockMode();
+        ReleaseSRWLockExclusive(&state->telemetry_lock);
+    }
+    state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
 
     FatigueFSM fsm;
     FatigueFSM_Init(&fsm, static_cast<float>(config->work_duration_sec),
                     static_cast<float>(config->rest_duration_sec));
     if (config->has_baseline) {
         FatigueFSM_SetBaseline(&fsm, config->base_shoulder_width, config->base_neck_dy);
+        AcquireSRWLockExclusive(&state->calib_lock);
+        state->has_baseline = true;
+        state->baseline_pose.shoulder_width_px = config->base_shoulder_width;
+        state->baseline_pose.nose_to_shoulder_dy = config->base_neck_dy;
+        ReleaseSRWLockExclusive(&state->calib_lock);
     }
 
-    HANDLE timer = CreateWaitableTimerW(nullptr, TRUE, nullptr);
+    HANDLE timer = CreateWaitableTimerW(nullptr, FALSE, nullptr);
     if (timer == nullptr) {
+        LOG_ERROR(L"Worker CreateWaitableTimerW failed");
+        state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::STOPPED));
         Inference_Shutdown();
         Camera_ShutdownSubsystem();
         return 0;
@@ -75,74 +125,223 @@ unsigned __stdcall WorkerThread(void* parameter)
 
     LARGE_INTEGER due = {};
     due.QuadPart = -static_cast<LONGLONG>(config->sample_interval_sec) * 10000000LL;
-    (void)SetWaitableTimer(timer, &due, config->sample_interval_sec * 1000,
-                           nullptr, nullptr, FALSE);
+    if (!SetWaitableTimer(timer, &due, config->sample_interval_sec * 1000,
+                          nullptr, nullptr, FALSE)) {
+        Log_Win32Error(LOG_LEVEL_ERROR, L"Worker SetWaitableTimer", GetLastError());
+    }
 
     float keypoints[EG_INFERENCE_KEYPOINTS][3] = {};
     const float dt = static_cast<float>(config->sample_interval_sec);
+    AppState previousState = AppState::NORMAL_WORK;
+    static const int kKeypointIndices[7] = {0, 3, 4, 5, 6, 9, 10};
 
     while (state->is_running.load()) {
-        (void)WaitForSingleObject(timer, INFINITE);
+        HANDLE handles[2] = {timer, g_stopEvent};
+        const DWORD waitResult = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+        if (waitResult != WAIT_OBJECT_0) {
+            break;
+        }
         if (!state->is_running.load()) {
             break;
         }
-        if (Tray_IsUserPaused() ||
+        if (Tray_IsUserPaused() || Tray_IsSystemSuspended() ||
             state->current_state.load() == AppState::PAUSED_SYSTEM) {
             continue;
         }
 
+        CaptureTransform transform = {};
         float averageLuma = 0.0f;
-        const CaptureStatus capture = Camera_CaptureFrame192(g_frame, &averageLuma);
-        if (capture == CaptureStatus::DEVICE_BUSY) {
-            state->current_state.store(AppState::PAUSED_MEETING);
-            SecureZeroMemory(g_frame, sizeof(g_frame));
-            continue;
-        }
+        const ULONGLONG captureStart = GetTickCount64();
+        const CaptureStatus capture = Camera_CaptureFrame192(g_frame, &averageLuma, &transform);
+        const float captureMs = static_cast<float>(GetTickCount64() - captureStart);
+
         if (capture != CaptureStatus::SUCCESS) {
             SecureZeroMemory(g_frame, sizeof(g_frame));
+
+            if (state->reset_request.exchange(false)) {
+                FatigueFSM_Reset(&fsm);
+                LOG_INFO(L"Fatigue score reset by user");
+            }
+            if (state->calibrate_request.exchange(false)) {
+                state->calib_status.store(3);
+                LOG_WARN(L"Calibration failed: camera capture unsuccessful (status=%d)", (int)capture);
+            }
+
+            AcquireSRWLockExclusive(&state->telemetry_lock);
+            state->telemetry.camera_status = static_cast<int>(capture);
+            state->telemetry.capture_ms = captureMs;
+            state->telemetry.last_sample_tick_ms = GetTickCount64();
+            ReleaseSRWLockExclusive(&state->telemetry_lock);
+
+            if (capture == CaptureStatus::DEVICE_BUSY) {
+                state->current_state.store(AppState::PAUSED_MEETING);
+                state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
+            } else {
+                state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::CAMERA_ERROR));
+                SetLastErrorTelemetry(state, ERROR_NOT_FOUND, L"Camera capture failed");
+            }
+            if (g_hwnd != nullptr) {
+                (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
+            }
+            continue;
         }
 
         SecureZeroMemory(keypoints, sizeof(keypoints));
         float averageConfidence = 0.0f;
+        const ULONGLONG inferenceStart = GetTickCount64();
         const bool inferred = Inference_Run(g_frame, keypoints, &averageConfidence);
+        const float inferenceMs = static_cast<float>(GetTickCount64() - inferenceStart);
         SecureZeroMemory(g_frame, sizeof(g_frame));
+
         if (!inferred) {
+            if (state->reset_request.exchange(false)) {
+                FatigueFSM_Reset(&fsm);
+                LOG_INFO(L"Fatigue score reset by user");
+            }
+            if (state->calibrate_request.exchange(false)) {
+                state->calib_status.store(3);
+                LOG_WARN(L"Calibration failed: inference run failed");
+            }
+            state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::INFERENCE_ERROR));
+            SetLastErrorTelemetry(state, ERROR_GEN_FAILURE, L"Inference run failed");
+            AcquireSRWLockExclusive(&state->telemetry_lock);
+            state->telemetry.camera_status = static_cast<int>(capture);
+            state->telemetry.capture_ms = captureMs;
+            state->telemetry.inference_ms = inferenceMs;
+            state->telemetry.last_sample_tick_ms = GetTickCount64();
+            ReleaseSRWLockExclusive(&state->telemetry_lock);
+            if (g_hwnd != nullptr) {
+                (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
+            }
             continue;
+        }
+
+        state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
+
+        // 将 letterbox 输入空间中的关键点映射回原始画面归一化坐标
+        if (transform.content_width > 0 && transform.content_height > 0) {
+            for (int k = 0; k < EG_INFERENCE_KEYPOINTS; ++k) {
+                const float px = keypoints[k][1] * 192.0f;
+                const float py = keypoints[k][0] * 192.0f;
+                float nx = (px - static_cast<float>(transform.content_x)) /
+                           static_cast<float>(transform.content_width);
+                float ny = (py - static_cast<float>(transform.content_y)) /
+                           static_cast<float>(transform.content_height);
+                nx = nx < 0.0f ? 0.0f : (nx > 1.0f ? 1.0f : nx);
+                ny = ny < 0.0f ? 0.0f : (ny > 1.0f ? 1.0f : ny);
+                keypoints[k][1] = nx;
+                keypoints[k][0] = ny;
+            }
+        }
+
+        float displayKeypoints[7][3] = {};
+        for (int i = 0; i < 7; ++i) {
+            const int k = kKeypointIndices[i];
+            displayKeypoints[i][0] = keypoints[k][1];
+            displayKeypoints[i][1] = keypoints[k][0];
+            displayKeypoints[i][2] = keypoints[k][2];
         }
 
         PoseDescriptor pose = {};
         FatigueFSM_ComputePose(keypoints, &pose);
         SecureZeroMemory(keypoints, sizeof(keypoints));
 
-        if (state->calibrate_request.exchange(false)) {
-            if (pose.present) {
-                FatigueFSM_SetBaseline(&fsm, pose.shoulder_width, pose.neck_dy);
-                (void)Config_WriteBaseline(pose.shoulder_width, pose.neck_dy);
-            }
-        }
         if (state->reset_request.exchange(false)) {
             FatigueFSM_Reset(&fsm);
+            LOG_INFO(L"Fatigue score reset by user");
+        }
+        if (state->calibrate_request.exchange(false)) {
+            if (pose.present && pose.shoulder_width > 0.0f && pose.neck_dy > 0.0f) {
+                FatigueFSM_SetBaseline(&fsm, pose.shoulder_width, pose.neck_dy);
+                const bool saved = Config_WriteBaseline(pose.shoulder_width, pose.neck_dy);
+                state->calib_status.store(saved ? 2 : 4);
+                AcquireSRWLockExclusive(&state->calib_lock);
+                state->has_baseline = true;
+                state->baseline_pose.shoulder_width_px = pose.shoulder_width;
+                state->baseline_pose.nose_to_shoulder_dy = pose.neck_dy;
+                ReleaseSRWLockExclusive(&state->calib_lock);
+                if (saved) {
+                    LOG_INFO(L"Calibration baseline saved: shoulder=%.4f neck=%.4f",
+                             pose.shoulder_width, pose.neck_dy);
+                } else {
+                    state->calib_status.store(4);
+                    LOG_ERROR(L"Calibration baseline computed but config save failed");
+                }
+            } else {
+                state->calib_status.store(3);
+                LOG_WARN(L"Calibration failed: no valid pose (present=%d shoulder=%.4f neck=%.4f)",
+                         pose.present ? 1 : 0, pose.shoulder_width, pose.neck_dy);
+            }
         }
 
         FsmState fsmState = FSM_NORMAL_WORK;
-        if (averageLuma < 25.0f && averageConfidence < 0.40f) {
+        const bool lowLight = (averageLuma < 25.0f && averageConfidence < 0.40f);
+        if (lowLight) {
             FatigueFSM_TickLowLight(&fsm, dt, &fsmState);
             state->current_state.store(AppState::LOW_LIGHT_FALLBACK);
         } else {
             (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
             state->current_state.store(static_cast<AppState>(fsmState));
         }
+        const float score = FatigueFSM_GetScore(&fsm);
+        state->fatigue_score.store(score);
 
-        state->fatigue_score.store(FatigueFSM_GetScore(&fsm));
+        {
+            AcquireSRWLockExclusive(&state->telemetry_lock);
+            Telemetry& t = state->telemetry;
+            t.camera_status = static_cast<int>(capture);
+            t.avg_luma = averageLuma;
+            t.capture_ms = captureMs;
+            t.inference_ms = inferenceMs;
+            t.shoulder_width = pose.shoulder_width;
+            t.neck_dy = pose.neck_dy;
+            t.center_x = pose.center_x;
+            t.center_y = pose.center_y;
+            t.avg_confidence = pose.avg_confidence;
+            t.present = pose.present;
+            t.stretching = pose.stretching;
+            t.leaning = fsm.last_flags.leaning;
+            t.head_down = fsm.last_flags.head_down;
+            t.stiff = fsm.last_flags.stiff;
+            t.low_light = lowLight;
+            for (int i = 0; i < 7; ++i) {
+                t.keypoints[i].x = displayKeypoints[i][0];
+                t.keypoints[i].y = displayKeypoints[i][1];
+                t.keypoints[i].score = displayKeypoints[i][2];
+            }
+            t.last_sample_tick_ms = GetTickCount64();
+            ReleaseSRWLockExclusive(&state->telemetry_lock);
+        }
+
+        const AppState currentAppState = state->current_state.load();
+        if (currentAppState != previousState) {
+            LOG_INFO(L"State transition: %d -> %d (score=%.1f)", (int)previousState,
+                     (int)currentAppState, score);
+            previousState = currentAppState;
+        }
+
+        LOG_INFO(L"采样完成：姿态 %ls，疲劳 %.1f%%，置信度 %.2f，采集 %.0f ms，推理 %.0f ms",
+                 AppStateText(currentAppState), score, averageConfidence, captureMs, inferenceMs);
+
+        LOG_DEBUG(L"Sample: state=%d score=%.1f luma=%.1f conf=%.2f present=%d W=%.3f D=%.3f "
+                  L"flags(L=%d H=%d S=%d) stretch=%d capMs=%.0f infMs=%.0f",
+                  (int)fsmState, score, averageLuma, averageConfidence,
+                  pose.present ? 1 : 0, pose.shoulder_width, pose.neck_dy,
+                  fsm.last_flags.leaning ? 1 : 0, fsm.last_flags.head_down ? 1 : 0,
+                  fsm.last_flags.stiff ? 1 : 0, pose.stretching ? 1 : 0,
+                  captureMs, inferenceMs);
+
         if (g_hwnd != nullptr) {
             (void)PostMessageW(g_hwnd, kStatusMessage, 0,
-                               static_cast<LPARAM>(state->current_state.load()));
+                               static_cast<LPARAM>(currentAppState));
         }
     }
 
     (void)CloseHandle(timer);
     Inference_Shutdown();
     Camera_ShutdownSubsystem();
+    state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::STOPPED));
+    LOG_INFO(L"Worker thread stopped");
     return 0;
 }
 
@@ -150,29 +349,58 @@ void UpdateOverlayFrame()
 {
     const float score = g_state.fatigue_score.load();
     const bool preview = g_state.test_glow_active.load();
-    bool active = preview || score >= 100.0f;
+    const bool solid = g_state.test_solid_active.load();
+    bool suppressed = false;
+    bool active = solid || preview || score >= 100.0f;
 
-    QUERY_USER_NOTIFICATION_STATE notificationState = QUNS_NOT_PRESENT;
-    if (active && !preview &&
-        SUCCEEDED(SHQueryUserNotificationState(&notificationState))) {
-        if (notificationState == QUNS_RUNNING_D3D_FULL_SCREEN ||
-            notificationState == QUNS_PRESENTATION_MODE ||
-            notificationState == QUNS_BUSY) {
-            active = false;
+    if (active && !solid && !preview && g_overlayAvailable) {
+        QUERY_USER_NOTIFICATION_STATE notificationState = QUNS_NOT_PRESENT;
+        if (SUCCEEDED(SHQueryUserNotificationState(&notificationState))) {
+            if (notificationState == QUNS_RUNNING_D3D_FULL_SCREEN ||
+                notificationState == QUNS_PRESENTATION_MODE ||
+                notificationState == QUNS_BUSY) {
+                active = false;
+                suppressed = true;
+                const ULONGLONG now = GetTickCount64();
+                if (now - g_lastFullscreenLogTick >= kFullscreenLogIntervalMs) {
+                    g_lastFullscreenLogTick = now;
+                    LOG_INFO(L"Overlay suppressed by fullscreen state: %d",
+                             static_cast<int>(notificationState));
+                }
+            }
         }
+    }
+
+    if (!g_overlayAvailable) {
+        if (g_animationTimerId != 0) {
+            (void)KillTimer(g_hwnd, g_animationTimerId);
+            g_animationTimerId = 0;
+            LOG_INFO(L"Overlay animation timer stopped (overlay unavailable)");
+        }
+        return;
     }
 
     if (!active) {
         if (g_animationTimerId != 0) {
             (void)KillTimer(g_hwnd, g_animationTimerId);
             g_animationTimerId = 0;
+            LOG_INFO(L"Overlay animation timer stopped");
         }
+        const bool wasVisible = Overlay_IsVisible();
+        const ULONGLONG start = GetTickCount64();
         Overlay_Update(false, score, 0.0f, 0, 0, 0, 0);
+        const float elapsed = static_cast<float>(GetTickCount64() - start);
+        if (wasVisible) {
+            LOG_INFO(L"Overlay hidden");
+        }
+        UpdateOverlayTelemetry(&g_state, elapsed, false, suppressed, Overlay_GetMonitorCount());
         return;
     }
 
     if (g_animationTimerId == 0) {
         g_animationTimerId = SetTimer(g_hwnd, kAnimationTimer, 33, nullptr);
+        LOG_INFO(L"Overlay animation timer started (id=%llu)",
+                 static_cast<unsigned long long>(g_animationTimerId));
     }
 
     const double seconds = std::chrono::duration<double>(
@@ -185,8 +413,17 @@ void UpdateOverlayFrame()
     const int rgb = config->glow_color_rgb;
     const COLORREF color = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 
+    const bool wasVisible = Overlay_IsVisible();
+    const ULONGLONG start = GetTickCount64();
     Overlay_Update(true, score, breath, color,
-                   config->min_width_px, config->max_width_px, config->max_alpha);
+                   config->min_width_px, config->max_width_px, config->max_alpha,
+                   solid ? OverlayRenderMode::SolidRed : OverlayRenderMode::Normal);
+    const float elapsed = static_cast<float>(GetTickCount64() - start);
+    if (!wasVisible) {
+        LOG_INFO(L"Overlay activated (mode=%ls score=%.1f monitors=%d)",
+                 solid ? L"SolidRed" : L"Normal", score, Overlay_GetMonitorCount());
+    }
+    UpdateOverlayTelemetry(&g_state, elapsed, true, false, Overlay_GetMonitorCount());
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -195,9 +432,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case EG_TRAY_MESSAGE:
         Tray_OnTrayIconMessage(hwnd, lParam);
         return 0;
-    case kStatusMessage:
-        Tray_UpdateStatusText(g_state.fatigue_score.load(),
-                              PostureText(static_cast<AppState>(lParam)));
+    case kStatusMessage: {
+        const AppState appState = g_state.current_state.load();
+        const RuntimeStatus runtime = static_cast<RuntimeStatus>(g_state.runtime_status.load());
+        Tray_UpdateStatusText(g_state.fatigue_score.load(), AppStateText(appState),
+                              runtime, IsMockBuild());
+        return 0;
+    }
+    case EG_OVERLAY_REFRESH_MESSAGE:
+        UpdateOverlayFrame();
+        return 0;
+    case EG_SHOW_PANEL_MESSAGE:
+        StatusWindow_Show();
         return 0;
     case WM_COMMAND:
         Tray_OnCommand(hwnd, wParam, &g_state);
@@ -215,11 +461,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case WM_POWERBROADCAST:
         return Tray_OnPowerBroadcast(hwnd, wParam, &g_state);
     case WM_DISPLAYCHANGE:
+        LOG_INFO(L"WM_DISPLAYCHANGE received; rebuilding overlay monitors");
         Overlay_RebuildMonitors(g_hinstance);
+        g_overlayAvailable = Overlay_GetMonitorCount() > 0;
+        UpdateOverlayFrame();
         return 0;
     case WM_CLOSE:
         g_state.is_running.store(false);
-        DestroyWindow(hwnd);
+        if (g_stopEvent != nullptr) {
+            (void)SetEvent(g_stopEvent);
+        }
+        (void)DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -229,22 +481,43 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     }
 }
 
+void EnableDpiAwareness()
+{
+    if (SetProcessDPIAware()) {
+        LOG_INFO(L"Process DPI awareness enabled");
+    }
+}
+
 } // namespace
 
 int EdgeGlowMain(HINSTANCE hInstance)
 {
     g_hinstance = hInstance;
 
-    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    Log_Init();
+    Config_Init();
+    Log_SetLevel(static_cast<LogLevel>(Config_Get()->log_level));
+    LOG_INFO(L"EdgeGlow V1.0.1 starting (build=%ls)",
+             IsMockBuild() ? L"MOCK" : L"REAL");
+    LOG_INFO(L"Paths: ini=%ls log=%ls", Config_GetIniPath(), Log_GetCurrentFilePath());
+
+    EnableDpiAwareness();
+
+    HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    bool comInitialized = SUCCEEDED(comResult);
+    if (!comInitialized) {
+        LOG_WARN(L"CoInitializeEx(APARTMENTTHREADED) hr=0x%08lX", (unsigned long)comResult);
+    }
 
     GdiplusStartupInput gdiplusInput;
     gdiplusInput.GdiplusVersion = 1;
     gdiplusInput.DebugEventCallback = nullptr;
     gdiplusInput.SuppressBackgroundThread = FALSE;
     gdiplusInput.SuppressExternalCodecs = FALSE;
-    (void)GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr);
-
-    Config_Init();
+    const Status gdiplusStatus = GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr);
+    if (gdiplusStatus != Ok) {
+        LOG_ERROR(L"GdiplusStartup failed status=%d", static_cast<int>(gdiplusStatus));
+    }
 
     WNDCLASSEXW windowClass = {};
     windowClass.cbSize = sizeof(windowClass);
@@ -254,45 +527,85 @@ int EdgeGlowMain(HINSTANCE hInstance)
     windowClass.hIconSm = windowClass.hIcon;
     windowClass.lpszClassName = kWindowClass;
     if (RegisterClassExW(&windowClass) == 0) {
+        LOG_ERROR(L"RegisterClassExW failed");
         GdiplusShutdown(g_gdiplusToken);
-        if (SUCCEEDED(comResult)) {
+        if (comInitialized) {
             CoUninitialize();
         }
+        Log_Shutdown();
         return 1;
     }
 
     g_hwnd = CreateWindowExW(0, kWindowClass, L"EdgeGlow", WS_POPUP,
                              0, 0, 1, 1, nullptr, nullptr, hInstance, nullptr);
     if (g_hwnd == nullptr) {
+        LOG_ERROR(L"CreateWindowExW failed");
         GdiplusShutdown(g_gdiplusToken);
-        if (SUCCEEDED(comResult)) {
+        if (comInitialized) {
             CoUninitialize();
         }
+        Log_Shutdown();
         return 1;
     }
 
     Tray_Init(g_hwnd, hInstance, &g_state);
-    (void)Overlay_Init(hInstance);
+    if (!StatusWindow_Init(hInstance, &g_state, g_hwnd)) {
+        LOG_WARN(L"Status window initialization failed; diagnostics panel unavailable");
+    }
 
+    g_overlayAvailable = Overlay_Init(hInstance);
+    if (!g_overlayAvailable) {
+        LOG_ERROR(L"Overlay initialization failed (monitors=%d); glow will not be shown",
+                  Overlay_GetMonitorCount());
+        SetLastErrorTelemetry(&g_state, ERROR_GEN_FAILURE, L"Overlay initialization failed");
+    } else {
+        LOG_INFO(L"Overlay ready (monitors=%d)", Overlay_GetMonitorCount());
+    }
+
+    {
+        AcquireSRWLockExclusive(&g_state.telemetry_lock);
+        g_state.telemetry.overlay_monitor_count = Overlay_GetMonitorCount();
+        g_state.telemetry.overlay_last_ok = g_overlayAvailable;
+        ReleaseSRWLockExclusive(&g_state.telemetry_lock);
+    }
+
+    g_stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     unsigned threadId = 0;
     g_workerThread = reinterpret_cast<HANDLE>(
         _beginthreadex(nullptr, 0, WorkerThread, &g_state, 0, &threadId));
+    if (g_workerThread == nullptr) {
+        LOG_ERROR(L"_beginthreadex failed");
+        g_state.runtime_status.store(static_cast<uint8_t>(RuntimeStatus::STOPPED));
+    }
 
     MSG message = {};
     BOOL result = 0;
     while ((result = GetMessageW(&message, nullptr, 0, 0)) != 0) {
         if (result == -1) {
+            LOG_ERROR(L"GetMessageW returned -1");
             break;
         }
         (void)TranslateMessage(&message);
         (void)DispatchMessageW(&message);
     }
 
+    LOG_INFO(L"Shutdown requested");
     g_state.is_running.store(false);
+    if (g_stopEvent != nullptr) {
+        (void)SetEvent(g_stopEvent);
+    }
     if (g_workerThread != nullptr) {
-        (void)WaitForSingleObject(g_workerThread, INFINITE);
+        const DWORD waitResult = WaitForSingleObject(g_workerThread, kWorkerExitTimeoutMs);
+        if (waitResult == WAIT_TIMEOUT) {
+            LOG_WARN(L"Worker thread did not exit within %lu ms; continuing shutdown",
+                     static_cast<unsigned long>(kWorkerExitTimeoutMs));
+        }
         (void)CloseHandle(g_workerThread);
         g_workerThread = nullptr;
+    }
+    if (g_stopEvent != nullptr) {
+        (void)CloseHandle(g_stopEvent);
+        g_stopEvent = nullptr;
     }
 
     if (g_animationTimerId != 0) {
@@ -300,12 +613,16 @@ int EdgeGlowMain(HINSTANCE hInstance)
         g_animationTimerId = 0;
     }
     Tray_Shutdown(g_hwnd);
+    StatusWindow_Shutdown();
     Overlay_Shutdown();
     (void)DestroyWindow(g_hwnd);
+    g_hwnd = nullptr;
     GdiplusShutdown(g_gdiplusToken);
-    if (SUCCEEDED(comResult)) {
+    if (comInitialized) {
         CoUninitialize();
     }
+    LOG_INFO(L"EdgeGlow stopped");
+    Log_Shutdown();
     return 0;
 }
 

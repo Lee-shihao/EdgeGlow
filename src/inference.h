@@ -6,6 +6,7 @@
 
 bool Inference_Init();
 void Inference_Shutdown();
+bool Inference_IsMockMode();
 
 // rgb192 为 192*192*3 的 RGB24 缓冲区。
 // out_keypoints[i][0] = y, [i][1] = x, [i][2] = score，坐标归一化到 [0,1]。
