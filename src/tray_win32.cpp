@@ -227,6 +227,37 @@ void OpenLogDirectory(HWND hwnd)
     }
 }
 
+void OpenDonationQRCode(HWND hwnd)
+{
+    wchar_t exePath[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        LOG_WARN(L"Open donation QR failed: executable path unavailable");
+        return;
+    }
+
+    wchar_t* separator = wcsrchr(exePath, L'\\');
+    if (separator == nullptr) {
+        LOG_WARN(L"Open donation QR failed: executable directory unavailable");
+        return;
+    }
+    separator[1] = L'\0';
+
+    wchar_t qrPath[MAX_PATH] = {};
+    (void)swprintf(qrPath, MAX_PATH, L"%lsassets\\wechat-donate.jpg", exePath);
+    const DWORD attributes = GetFileAttributesW(qrPath);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        LOG_WARN(L"Open donation QR failed: QR image not found");
+        return;
+    }
+
+    const HINSTANCE result = ShellExecuteW(hwnd, L"open", qrPath,
+                                           nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        LOG_WARN(L"Open donation QR failed: ShellExecuteW error");
+    }
+}
+
 void CycleLogLevel()
 {
     const int next = ((int)Log_GetLevel() + 1) % 5;
@@ -289,6 +320,7 @@ void ShowTrayMenu(HWND hwnd)
     (void)AppendMenuW(menu, MF_STRING, EG_CMD_CYCLE_LOG_LEVEL, levelLabel);
 
     (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    (void)AppendMenuW(menu, MF_STRING, EG_CMD_DONATE, L"支持 EdgeGlow（可选捐赠）");
     (void)AppendMenuW(menu, MF_STRING, EG_CMD_EXIT, L"退出");
 
     (void)SetForegroundWindow(hwnd);
@@ -421,6 +453,10 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         break;
     case EG_CMD_CYCLE_LOG_LEVEL:
         CycleLogLevel();
+        break;
+    case EG_CMD_DONATE:
+        LOG_INFO(L"User command: open donation QR");
+        OpenDonationQRCode(hwnd);
         break;
     case EG_CMD_EXIT:
         LOG_INFO(L"User command: exit");

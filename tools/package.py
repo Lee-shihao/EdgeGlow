@@ -79,6 +79,9 @@ def collect_payload(root: Path, bin_dir: Path) -> dict[str, Path]:
     if not model.is_file():
         model = root / "models" / "movenet_lightning.onnx"
     payload["models/movenet_lightning.onnx"] = model
+    donation_qr = root / "assets" / "wechat-donate.jpg"
+    if donation_qr.is_file():
+        payload["assets/wechat-donate.jpg"] = donation_qr
     license_file = (
         root / "third_party" / "onnxruntime" / "licenses" / "ONNX_RUNTIME_LICENSE.txt"
     )

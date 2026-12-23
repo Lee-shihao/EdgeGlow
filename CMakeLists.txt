@@ -126,6 +126,14 @@ if(EXISTS "${EDGEGLOW_MODEL}")
                 "${EDGEGLOW_MODEL}" "$<TARGET_FILE_DIR:EdgeGlow>/models/movenet_lightning.onnx")
 endif()
 
+set(EDGEGLOW_DONATION_QR "${CMAKE_CURRENT_SOURCE_DIR}/assets/wechat-donate.jpg")
+if(EXISTS "${EDGEGLOW_DONATION_QR}")
+    add_custom_command(TARGET EdgeGlow POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:EdgeGlow>/assets"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${EDGEGLOW_DONATION_QR}" "$<TARGET_FILE_DIR:EdgeGlow>/assets/wechat-donate.jpg")
+endif()
+
 option(EDGEGLOW_BUILD_TESTS "Build EdgeGlow unit tests" ON)
 option(EDGEGLOW_ENABLE_COVERAGE "Enable gcov coverage instrumentation for unit tests" OFF)
 

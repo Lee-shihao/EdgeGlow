@@ -21,6 +21,7 @@ Windows 原生久坐姿态与疲劳提醒工具：通过本地摄像头与预训
 - [打包与发布](#打包与发布)
 - [项目结构](#项目结构)
 - [依赖与许可](#依赖与许可)
+- [支持与捐赠](#支持与捐赠)
 - [已知限制](#已知限制)
 - [相关文档](#相关文档)
 
@@ -303,6 +304,8 @@ EdgeGlow/
 
 ## 依赖与许可
 
+EdgeGlow 本体采用 [MIT License](LICENSE)，允许免费使用、修改、分发和私用。捐赠完全自愿，不影响任何功能。
+
 | 组件 | 用途 | 许可 |
 |---|---|---|
 | ONNX Runtime 1.18.0 | 模型推理运行时 | MIT，见 `third_party/onnxruntime/licenses/ONNX_RUNTIME_LICENSE.txt` |
@@ -310,6 +313,18 @@ EdgeGlow/
 | Windows SDK（MF / GDI+ / Shell / COM） | 系统 API | 微软 Windows 平台许可 |
 
 项目使用 Windows 自带系统库与上述第三方组件，未引入其他外部运行时框架。
+
+---
+
+## 支持与捐赠
+
+EdgeGlow 的核心功能永久免费，不需要捐赠即可使用。托盘右键菜单提供「支持 EdgeGlow（可选捐赠）」入口，打开后可扫码通过微信支付自愿支持项目。
+
+<p align="center">
+  <img src="assets/wechat-donate.jpg" alt="微信捐赠二维码" width="280">
+</p>
+
+捐赠不会解锁任何付费功能，也不会收集捐赠者的账号或支付信息。
 
 ---
 
