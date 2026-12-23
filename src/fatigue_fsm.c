@@ -69,6 +69,14 @@ void FatigueFSM_Reset(FatigueFSM* fsm)
     memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
 }
 
+void FatigueFSM_SetScore(FatigueFSM* fsm, float score)
+{
+    if (fsm == NULL) {
+        return;
+    }
+    fsm->fatigue_score = score > 0.0f ? score : 0.0f;
+}
+
 void FatigueFSM_SetBaseline(FatigueFSM* fsm, float shoulder_width, float neck_dy)
 {
     if (fsm == NULL || shoulder_width <= 0.0f || neck_dy <= 0.0f) {

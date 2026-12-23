@@ -3,6 +3,7 @@
 #include "camera_mf.h"
 #include "config.h"
 #include "fatigue_fsm.h"
+#include "fatigue_state.h"
 #include "inference.h"
 #include "logger/logger.h"
 #include "overlay_win32.h"
@@ -108,6 +109,24 @@ unsigned __stdcall WorkerThread(void* parameter)
     FatigueFSM fsm;
     FatigueFSM_Init(&fsm, static_cast<float>(config->work_duration_sec),
                     static_cast<float>(config->rest_duration_sec));
+    FatigueState persistedState = {};
+    if (FatigueState_Load(&persistedState)) {
+        const float restoredScore = FatigueState_ApplyOfflineDecay(
+            persistedState.fatigue_score,
+            persistedState.saved_at_unix_ms,
+            FatigueState_NowUnixMs(),
+            static_cast<float>(config->rest_duration_sec));
+        FatigueFSM_SetScore(&fsm, restoredScore);
+        state->fatigue_score.store(restoredScore);
+        LOG_INFO(L"Fatigue state restored: score=%.1f savedAtMs=%llu",
+                 restoredScore,
+                 static_cast<unsigned long long>(persistedState.saved_at_unix_ms));
+    } else {
+        FatigueFSM_SetScore(&fsm, 0.0f);
+        state->fatigue_score.store(0.0f);
+        LOG_INFO(L"Fatigue state unavailable; starting at zero");
+    }
+    (void)FatigueState_Save(FatigueFSM_GetScore(&fsm));
     if (config->has_baseline) {
         FatigueFSM_SetBaseline(&fsm, config->base_shoulder_width, config->base_neck_dy);
         AcquireSRWLockExclusive(&state->calib_lock);
@@ -137,7 +156,13 @@ unsigned __stdcall WorkerThread(void* parameter)
     const float dt = static_cast<float>(config->sample_interval_sec);
     AppState previousState = AppState::NORMAL_WORK;
     int invalidPoseStreak = 0;
+    ULONGLONG lastStateSaveTick = GetTickCount64();
     static const int kKeypointIndices[7] = {0, 3, 4, 5, 6, 9, 10};
+    const ULONGLONG kStateSaveIntervalMs = 30000;
+
+    const auto saveFatigueState = [&]() {
+        (void)FatigueState_Save(FatigueFSM_GetScore(&fsm));
+    };
 
     while (state->is_running.load()) {
         HANDLE handles[2] = {timer, g_stopEvent};
@@ -153,6 +178,12 @@ unsigned __stdcall WorkerThread(void* parameter)
             continue;
         }
 
+        const ULONGLONG nowTick = GetTickCount64();
+        if (nowTick - lastStateSaveTick >= kStateSaveIntervalMs) {
+            saveFatigueState();
+            lastStateSaveTick = nowTick;
+        }
+
         CaptureTransform transform = {};
         float averageLuma = 0.0f;
         const ULONGLONG captureStart = GetTickCount64();
@@ -165,6 +196,7 @@ unsigned __stdcall WorkerThread(void* parameter)
             if (state->reset_request.exchange(false)) {
                 FatigueFSM_Reset(&fsm);
                 LOG_INFO(L"Fatigue score reset by user");
+                saveFatigueState();
             }
             if (state->calibrate_request.exchange(false)) {
                 state->calib_status.store(3);
@@ -213,6 +245,7 @@ unsigned __stdcall WorkerThread(void* parameter)
             if (state->reset_request.exchange(false)) {
                 FatigueFSM_Reset(&fsm);
                 LOG_INFO(L"Fatigue score reset by user");
+                saveFatigueState();
             }
             if (state->calibrate_request.exchange(false)) {
                 state->calib_status.store(3);
@@ -265,6 +298,7 @@ unsigned __stdcall WorkerThread(void* parameter)
         if (state->reset_request.exchange(false)) {
             FatigueFSM_Reset(&fsm);
             LOG_INFO(L"Fatigue score reset by user");
+            saveFatigueState();
         }
         if (state->calibrate_request.exchange(false)) {
             if (pose.present && pose.shoulder_width > 0.0f && pose.neck_dy > 0.0f) {
@@ -371,6 +405,7 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
     }
 
+    saveFatigueState();
     (void)CloseHandle(timer);
     Inference_Shutdown();
     Camera_ShutdownSubsystem();

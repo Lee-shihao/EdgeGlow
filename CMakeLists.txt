@@ -30,6 +30,7 @@ add_executable(EdgeGlow WIN32
     src/diagnostics.cpp
     src/config.c
     src/fatigue_fsm.c
+    src/fatigue_state.cpp
     src/logger/logger.cpp
     src/overlay_math.cpp
     src/preview_window.cpp
@@ -150,7 +151,9 @@ if(EDGEGLOW_BUILD_TESTS)
         tests/test_config.cpp
         tests/test_logger.cpp
         tests/test_diagnostics.cpp
+        tests/test_fatigue_state.cpp
         src/fatigue_fsm.c
+        src/fatigue_state.cpp
         src/config.c
         src/logger/logger.cpp
         src/diagnostics.cpp

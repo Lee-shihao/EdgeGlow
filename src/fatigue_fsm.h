@@ -59,6 +59,7 @@ typedef struct FatigueFSM {
 
 void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_duration_sec);
 void FatigueFSM_Reset(FatigueFSM* fsm);
+void FatigueFSM_SetScore(FatigueFSM* fsm, float score);
 void FatigueFSM_SetBaseline(FatigueFSM* fsm, float shoulder_width, float neck_dy);
 float FatigueFSM_GetScore(const FatigueFSM* fsm);
 
