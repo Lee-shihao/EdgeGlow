@@ -277,6 +277,20 @@ python tools/package.py --bin-dir build-real/bin --mingw-bin "<mingw-w64>\bin"
 
 载荷仅包含经动态依赖核实的最小运行集：`EdgeGlow.exe`、`onnxruntime.dll`、4 个 MSVC CRT DLL、`models/movenet_lightning.onnx` 与第三方许可证；Windows 自带 UCRT 不重复打包。
 
+### GitHub 自动发布
+
+仓库包含 `.github/workflows/release.yml`。推送形如 `v1.1.0` 的版本标签时，GitHub Actions 会在 Windows 环境中编译、运行测试、生成安装版与便携版，并创建 GitHub Release 自动附加这两个 EXE：
+
+```powershell
+git add .
+git commit -m "Release v1.1.0"
+git tag v1.1.0
+git push origin main
+git push origin v1.1.0
+```
+
+工作流会核对标签中的版本与 `src/version.h` 中的 `1.1.0` 是否一致；版本不一致时不会发布。
+
 安装程序静默参数：`/S`（静默）、`--dir=<路径>`、`--no-desktop`、`--no-autostart`；卸载程序支持 `--uninstall /S`（亦由「设置 → 应用」调用）。
 
 ---
