@@ -45,8 +45,26 @@ long long NowTicks()
         .count();
 }
 
+bool BuildAutoStartCommand(wchar_t* out, int capacity)
+{
+    wchar_t modulePath[MAX_PATH] = {};
+    const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) {
+        return false;
+    }
+    // 稳定的安装路径 + --autostart 标记，便于区分开机自启与手动运行。
+    const int written = swprintf(out, static_cast<size_t>(capacity),
+                                 L"\"%ls\" --autostart", modulePath);
+    return written > 0;
+}
+
 bool IsAutoStartEnabled()
 {
+    wchar_t expected[MAX_PATH + 32] = {};
+    if (!BuildAutoStartCommand(expected, MAX_PATH + 32)) {
+        return false;
+    }
+
     HKEY key = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
         return false;
@@ -56,11 +74,40 @@ bool IsAutoStartEnabled()
     const LONG result = RegQueryValueExW(key, kRunValue, nullptr, nullptr,
                                          reinterpret_cast<BYTE*>(value), &size);
     RegCloseKey(key);
-    return result == ERROR_SUCCESS;
+    if (result != ERROR_SUCCESS) {
+        return false;
+    }
+    // 仅在 Run 值确实指向当前可执行文件时才视为已启用，避免旧路径残留误报。
+    return _wcsicmp(expected, value) == 0;
 }
 
 void SetAutoStartEnabled(bool enable)
 {
+    if (!enable) {
+        HKEY key = nullptr;
+        const LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr,
+                                            REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
+                                            nullptr, &key, nullptr);
+        if (opened != ERROR_SUCCESS) {
+            LOG_ERROR(L"AutoStart: RegCreateKeyExW failed (%ld)", opened);
+            return;
+        }
+        const LONG result = RegDeleteValueW(key, kRunValue);
+        if (result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND) {
+            LOG_INFO(L"AutoStart disabled");
+        } else {
+            LOG_ERROR(L"AutoStart: RegDeleteValueW failed (%ld)", result);
+        }
+        RegCloseKey(key);
+        return;
+    }
+
+    wchar_t command[MAX_PATH + 32] = {};
+    if (!BuildAutoStartCommand(command, MAX_PATH + 32)) {
+        LOG_ERROR(L"AutoStart: could not build startup command");
+        return;
+    }
+
     HKEY key = nullptr;
     const LONG opened = RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr,
                                         REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
@@ -69,31 +116,15 @@ void SetAutoStartEnabled(bool enable)
         LOG_ERROR(L"AutoStart: RegCreateKeyExW failed (%ld)", opened);
         return;
     }
-
-    if (enable) {
-        wchar_t modulePath[MAX_PATH] = {};
-        const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
-        if (length > 0 && length < MAX_PATH) {
-            wchar_t command[MAX_PATH + 4] = {};
-            (void)swprintf(command, MAX_PATH + 4, L"\"%ls\"", modulePath);
-            const DWORD bytes = static_cast<DWORD>((wcslen(command) + 1) * sizeof(wchar_t));
-            const LONG result = RegSetValueExW(key, kRunValue, 0, REG_SZ,
-                                               reinterpret_cast<const BYTE*>(command), bytes);
-            if (result != ERROR_SUCCESS) {
-                LOG_ERROR(L"AutoStart: RegSetValueExW failed (%ld)", result);
-            } else {
-                LOG_INFO(L"AutoStart enabled: %ls", command);
-            }
-        }
-    } else {
-        const LONG result = RegDeleteValueW(key, kRunValue);
-        if (result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND) {
-            LOG_INFO(L"AutoStart disabled");
-        } else {
-            LOG_ERROR(L"AutoStart: RegDeleteValueW failed (%ld)", result);
-        }
-    }
+    const DWORD bytes = static_cast<DWORD>((wcslen(command) + 1) * sizeof(wchar_t));
+    const LONG result = RegSetValueExW(key, kRunValue, 0, REG_SZ,
+                                       reinterpret_cast<const BYTE*>(command), bytes);
     RegCloseKey(key);
+    if (result != ERROR_SUCCESS) {
+        LOG_ERROR(L"AutoStart: RegSetValueExW failed (%ld)", result);
+    } else {
+        LOG_INFO(L"AutoStart enabled: %ls", command);
+    }
 }
 
 void RefreshTooltip()
@@ -268,6 +299,18 @@ void ShowTrayMenu(HWND hwnd)
 }
 
 } // namespace
+
+bool Tray_ClearAutoStartCommand()
+{
+    HKEY key = nullptr;
+    const LONG opened = RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key);
+    if (opened != ERROR_SUCCESS) {
+        return opened == ERROR_FILE_NOT_FOUND;
+    }
+    const LONG result = RegDeleteValueW(key, kRunValue);
+    RegCloseKey(key);
+    return result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND;
+}
 
 void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state)
 {

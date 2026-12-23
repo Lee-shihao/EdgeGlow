@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(EdgeGlow
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Windows native ambient edge-glow sedentary reminder"
     LANGUAGES C CXX)
 
@@ -195,4 +195,24 @@ if(EDGEGLOW_BUILD_TESTS)
     target_link_libraries(EdgeGlowTests PRIVATE user32 shell32)
 
     add_test(NAME EdgeGlowTests COMMAND EdgeGlowTests)
+endif()
+
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(NOT Python3_Interpreter_FOUND)
+    find_program(EDGEGLOW_PYTHON NAMES python python3 py)
+    set(Python3_EXECUTABLE "${EDGEGLOW_PYTHON}")
+endif()
+if(Python3_EXECUTABLE)
+    get_filename_component(EDGEGLOW_COMPILER_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    add_custom_target(edgeglow-package
+        COMMAND "${Python3_EXECUTABLE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tools/package.py"
+                --bin-dir "$<TARGET_FILE_DIR:EdgeGlow>"
+                --mingw-bin "${EDGEGLOW_COMPILER_DIR}"
+                --out "${CMAKE_CURRENT_SOURCE_DIR}/dist/EdgeGlow-Setup-${PROJECT_VERSION}.exe"
+        DEPENDS EdgeGlow
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+        COMMENT "Building native Windows EdgeGlow setup executable")
+else()
+    message(STATUS "EdgeGlow: Python not found; 'edgeglow-package' target unavailable")
 endif()

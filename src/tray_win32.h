@@ -38,5 +38,6 @@ bool Tray_OnPowerBroadcast(HWND hwnd, WPARAM wParam, SharedState* state);
 
 bool Tray_IsUserPaused();
 bool Tray_IsSystemSuspended();
+bool Tray_ClearAutoStartCommand();
 void Tray_UpdateStatusText(float score, const wchar_t* posture,
                            RuntimeStatus runtime, bool mock_mode);

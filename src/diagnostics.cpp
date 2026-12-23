@@ -4,6 +4,7 @@
 #include "config.h"
 #include "logger/logger.h"
 #include "tray_win32.h"
+#include "version.h"
 
 #include <windows.h>
 
@@ -82,7 +83,7 @@ std::wstring BuildDiagnosticsText(SharedState* state)
         }
     }
 
-    AddLine(text, L"EdgeGlow 诊断信息 (V1.0.1)\n");
+    AddLine(text, L"EdgeGlow 诊断信息 (V%ls)\n", EDGEGLOW_VERSION_TEXT);
     AddLine(text, L"时间: %04u-%02u-%02u %02u:%02u:%02u\n\n",
             now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
 

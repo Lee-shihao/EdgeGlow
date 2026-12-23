@@ -11,6 +11,7 @@
 #include "resource.h"
 #include "status_window.h"
 #include "tray_win32.h"
+#include "version.h"
 
 #include <objbase.h>
 #include <gdiplus.h>
@@ -544,11 +545,19 @@ int EdgeGlowMain(HINSTANCE hInstance)
 {
     g_hinstance = hInstance;
 
+    const wchar_t* commandLine = GetCommandLineW();
+    const bool autostartLaunch = wcsstr(commandLine, L"--autostart") != nullptr;
+    if (wcsstr(commandLine, L"--uninstall-autostart") != nullptr) {
+        const bool cleared = Tray_ClearAutoStartCommand();
+        return cleared ? 0 : 1;
+    }
+
     Log_Init();
     Config_Init();
     Log_SetLevel(static_cast<LogLevel>(Config_Get()->log_level));
-    LOG_INFO(L"EdgeGlow V1.0.1 starting (build=%ls)",
-             IsMockBuild() ? L"MOCK" : L"REAL");
+    LOG_INFO(L"EdgeGlow V%ls starting (build=%ls, launch=%ls)",
+             EDGEGLOW_VERSION_TEXT, IsMockBuild() ? L"MOCK" : L"REAL",
+             autostartLaunch ? L"autostart" : L"manual");
     LOG_INFO(L"Paths: ini=%ls log=%ls", Config_GetIniPath(), Log_GetCurrentFilePath());
 
     EnableDpiAwareness();

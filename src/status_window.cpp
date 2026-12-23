@@ -101,6 +101,7 @@ const UINT kChipCommands[5] = {
 };
 
 HWND g_hwnd = nullptr;
+HINSTANCE g_instance = nullptr;
 SharedState* g_state = nullptr;
 HWND g_commandTarget = nullptr;
 bool g_timerActive = false;
@@ -111,6 +112,8 @@ std::vector<HitTarget> g_hits;
 int g_hoverIndex = -1;
 FontFamily* g_family = nullptr;
 PanelFonts g_fonts;
+HICON g_headerIconHandle = nullptr;
+Bitmap* g_headerIcon = nullptr;
 Bitmap* g_backbuffer = nullptr;
 int g_backW = 0;
 int g_backH = 0;
@@ -265,24 +268,33 @@ void DrawIconPause(Graphics& g, float cx, float cy, const Color& color, bool sho
 
 void DrawHeaderIcon(Graphics& g, const RectF& rect)
 {
+    // 与托盘/窗口标题图标共用 IDI_APP_ICON，保证品牌视觉单一数据源。
+    if (g_headerIcon != nullptr && g_headerIcon->GetLastStatus() == Ok) {
+        g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+        g.DrawImage(g_headerIcon, rect);
+        return;
+    }
+
+    // 资源加载失败时的最小回退：深色底座 + 红色描边 + 白色剪影。
     LinearGradientBrush gradient(PointF(rect.X, rect.Y),
                                  PointF(rect.X + rect.Width, rect.Y + rect.Height),
-                                 kColorAccentA, kColorAccentB);
-    FillRoundRect(g, rect, SF(9.0f), &gradient);
+                                 Color(255, 34, 37, 44), Color(255, 17, 19, 23));
+    FillRoundRect(g, rect, SF(7.0f), &gradient);
+    Pen border(kColorAccentA, SF(1.6f));
+    g.DrawRectangle(&border, rect.X + SF(1.0f), rect.Y + SF(1.0f),
+                    rect.Width - SF(2.0f), rect.Height - SF(2.0f));
 
-    const Color white(255, 245, 247, 250);
+    const Color white(255, 243, 244, 246);
     SolidBrush whiteBrush(white);
     const float cx = rect.X + rect.Width * 0.5f;
-    const float headCy = rect.Y + rect.Height * 0.40f;
-    const float headR = rect.Width * 0.16f;
+    const float headCy = rect.Y + rect.Height * 0.39f;
+    const float headR = rect.Width * 0.14f;
     g.FillEllipse(&whiteBrush, cx - headR, headCy - headR, headR * 2.0f, headR * 2.0f);
-
-    Pen pen(white, SF(2.8f));
+    Pen pen(white, SF(2.4f));
     pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-    const float shoulderW = rect.Width * 0.56f;
-    const float shoulderH = rect.Height * 0.52f;
-    g.DrawArc(&pen, cx - shoulderW * 0.5f, rect.Y + rect.Height * 0.48f,
-              shoulderW, shoulderH, 205.0f, 130.0f);
+    const float shoulderW = rect.Width * 0.52f;
+    g.DrawArc(&pen, cx - shoulderW * 0.5f, rect.Y + rect.Height * 0.47f,
+              shoulderW, rect.Height * 0.48f, 200.0f, 140.0f);
 }
 
 // ---------------- Data helpers ----------------
@@ -738,6 +750,17 @@ bool CreatePanelResources()
         return false;
     }
 
+    // 加载 48x48 品牌图标，高 DPI 下由 GDI+ 高质量缩放绘制。
+    if (g_instance != nullptr) {
+        HICON raw = reinterpret_cast<HICON>(
+            LoadImageW(g_instance, MAKEINTRESOURCEW(IDI_APP_ICON),
+                       IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR));
+        if (raw != nullptr) {
+            g_headerIconHandle = raw;
+            g_headerIcon = Bitmap::FromHICON(raw);
+        }
+    }
+
     g_fonts.title = MakeFont(20, FontStyleBold);
     g_fonts.score = MakeFont(38, FontStyleBold);
     g_fonts.section = MakeFont(15, FontStyleBold);
@@ -764,6 +787,11 @@ void DestroyPanelResources()
     delete g_fonts.log;        g_fonts.log = nullptr;
     delete g_fonts.chip;       g_fonts.chip = nullptr;
     delete g_family;           g_family = nullptr;
+    delete g_headerIcon;       g_headerIcon = nullptr;
+    if (g_headerIconHandle != nullptr) {
+        (void)DestroyIcon(g_headerIconHandle);
+        g_headerIconHandle = nullptr;
+    }
     delete g_backbuffer;       g_backbuffer = nullptr;
     g_backW = 0;
     g_backH = 0;
@@ -949,6 +977,7 @@ LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
 
 bool StatusWindow_Init(HINSTANCE hInstance, SharedState* state, HWND commandTarget)
 {
+    g_instance = hInstance;
     g_state = state;
     g_commandTarget = commandTarget;
 

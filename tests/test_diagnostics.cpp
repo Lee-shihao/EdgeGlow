@@ -6,6 +6,7 @@
 #include "shared_state.h"
 #include "test_helpers.h"
 #include "test_stubs.h"
+#include "version.h"
 
 #include <cwchar>
 #include <cstdio>
@@ -97,7 +98,7 @@ TEST_CASE(Diagnostics_DetailedContentAndCrlf)
     const std::wstring text = BuildDiagnosticsText(&state);
     CHECK_TRUE(HasOnlyCrlfLineEndings(text));
 
-    CHECK_WSCONTAINS(text.c_str(), L"EdgeGlow 诊断信息 (V1.0.1)");
+    CHECK_WSCONTAINS(text.c_str(), L"EdgeGlow 诊断信息 (V" EDGEGLOW_VERSION_TEXT L")");
     CHECK_WSCONTAINS(text.c_str(), L"运行时状态: 运行中 (1)");
     CHECK_WSCONTAINS(text.c_str(), IsMockBuild() ? L"推理模式: MOCK" : L"推理模式: REAL");
     CHECK_WSCONTAINS(text.c_str(), L"当前姿态状态: 不良姿态 (1)");
