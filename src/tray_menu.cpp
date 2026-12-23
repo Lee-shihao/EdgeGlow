@@ -134,6 +134,13 @@ float MeasureWidth(Graphics& g, const std::wstring& text, const Font& font)
     return bounds.Width;
 }
 
+float MeasureTextWidth(const Font& font, const std::wstring& text)
+{
+    Bitmap probe(1, 1, PixelFormat32bppPARGB);
+    Graphics g(&probe);
+    return MeasureWidth(g, text, font);
+}
+
 void DrawCheck(Graphics& g, float cx, float cy, const Color& color)
 {
     Pen pen(color, SF(1.8f));
@@ -694,7 +701,30 @@ UINT TrayMenu_Popup(HWND owner, const TrayMenuModel& model, POINT anchor)
     }
     EnsureIcon();
 
-    g_width = S(kBaseWidth);
+    // 标题与副标题按实际字宽扩展菜单宽度，保证左上角名称完整显示不被省略。
+    const float pad = SF(12.0f);
+    const float textX = pad + SF(28.0f) + SF(10.0f);
+    float requiredWidth = static_cast<float>(S(kBaseWidth));
+    if (!model.title.empty()) {
+        const float titleWidth = MeasureTextWidth(*g_titleFont, model.title);
+        float badgeWidth = 0.0f;
+        if (!model.badge.empty()) {
+            badgeWidth = MeasureTextWidth(*g_badgeFont, model.badge) + SF(16.0f);
+        }
+        const float headerNeed = textX + titleWidth + SF(10.0f) +
+                                 (badgeWidth > 0.0f ? badgeWidth + SF(8.0f) : 0.0f) + pad;
+        if (headerNeed > requiredWidth) {
+            requiredWidth = headerNeed;
+        }
+    }
+    if (!model.subtitle.empty()) {
+        const float subtitleNeed =
+            textX + MeasureTextWidth(*g_subtitleFont, model.subtitle) + pad;
+        if (subtitleNeed > requiredWidth) {
+            requiredWidth = subtitleNeed;
+        }
+    }
+    g_width = static_cast<int>(std::ceil(requiredWidth));
     int computedHeight = 0;
     BuildLayout(g_width, computedHeight);
     g_height = computedHeight;

@@ -49,6 +49,13 @@ struct InstanceMutexGuard {
     }
 };
 
+// 使用高分辨率单调时钟计时：GetTickCount64 的 ~15.6ms 粒度会把 15ms 级推理测成 0ms。
+double SteadyNowMs()
+{
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
 bool ActivateExistingInstance()
 {
     HWND existing = FindWindowW(kWindowClass, nullptr);
@@ -238,9 +245,9 @@ unsigned __stdcall WorkerThread(void* parameter)
 
         CaptureTransform transform = {};
         float averageLuma = 0.0f;
-        const ULONGLONG captureStart = GetTickCount64();
+        const double captureStart = SteadyNowMs();
         const CaptureStatus capture = Camera_CaptureFrame192(g_frame, &averageLuma, &transform);
-        const float captureMs = static_cast<float>(GetTickCount64() - captureStart);
+        const float captureMs = static_cast<float>(SteadyNowMs() - captureStart);
 
         if (capture != CaptureStatus::SUCCESS) {
             SecureZeroMemory(g_frame, sizeof(g_frame));
@@ -275,9 +282,9 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
 
         SecureZeroMemory(keypoints, sizeof(keypoints));
-        const ULONGLONG inferenceStart = GetTickCount64();
+        const double inferenceStart = SteadyNowMs();
         const bool inferred = Inference_Run(g_frame, keypoints, nullptr);
-        const float inferenceMs = static_cast<float>(GetTickCount64() - inferenceStart);
+        const float inferenceMs = static_cast<float>(SteadyNowMs() - inferenceStart);
         if (inferred) {
             AcquireSRWLockExclusive(&state->telemetry_lock);
             Telemetry& preview = state->telemetry;
@@ -450,11 +457,11 @@ unsigned __stdcall WorkerThread(void* parameter)
             previousState = currentAppState;
         }
 
-        LOG_INFO(L"采样完成：姿态 %ls，疲劳 %.1f%%，置信度 %.2f，采集 %.0f ms，推理 %.0f ms",
+        LOG_INFO(L"采样完成：姿态 %ls，疲劳 %.1f%%，置信度 %.2f，采集 %.1f ms，推理 %.1f ms",
                  AppStateText(currentAppState), score, pose.avg_confidence, captureMs, inferenceMs);
 
         LOG_DEBUG(L"Sample: state=%d score=%.1f luma=%.1f conf=%.2f verdict=%d present=%d W=%.3f D=%.3f "
-                  L"flags(L=%d H=%d S=%d) stretch=%d capMs=%.0f infMs=%.0f",
+                  L"flags(L=%d H=%d S=%d) stretch=%d capMs=%.1f infMs=%.1f",
                   (int)fsmState, score, averageLuma, pose.avg_confidence, (int)verdict,
                   pose.present ? 1 : 0, pose.shoulder_width, pose.neck_dy,
                   fsm.last_flags.leaning ? 1 : 0, fsm.last_flags.head_down ? 1 : 0,

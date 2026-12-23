@@ -503,6 +503,45 @@ TEST_CASE(FatigueFSM_Update_AwayRecoveryAndReset)
     CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
 }
 
+TEST_CASE(FatigueFSM_Update_AwayProgressSurvivesSinglePresentFlicker)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 100.0f, 80.0f); // normal +1/s, recovery 1.25/s
+    PoseDescriptor pose = MakePose();
+    PoseDescriptor absent = MakePose();
+    absent.present = false;
+    FsmState state = FSM_NORMAL_WORK;
+
+    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+    FatigueFSM_Update(&fsm, &pose, 8.0f, &state); // score 16
+    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    FatigueFSM_Update(&fsm, &absent, 8.0f, &state); // AWAY, elapsed 8, score 6
+    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+    CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
+    CHECK_NEAR(fsm.fatigue_score, 6.0f, 1e-4f);
+
+    // 单帧在位抖动：恢复进度不清零，但不继续衰减。
+    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+    CHECK_EQ(fsm.away_sample_count, 0);
+    CHECK_EQ(fsm.present_sample_count, 1);
+    CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
+    CHECK_NEAR(fsm.fatigue_score, 14.0f, 1e-4f);
+
+    // 再次离开时在原有恢复进度上继续累计。
+    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+    CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
+    CHECK_NEAR(fsm.fatigue_score, 4.0f, 1e-4f);
+
+    // 连续两帧确认在位后才清空恢复进度。
+    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+    CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
+    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+    CHECK_EQ(fsm.present_sample_count, 2);
+    CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
+}
+
 TEST_CASE(FatigueFSM_Update_AwayRestDurationForcesZero)
 {
     FatigueFSM fsm;

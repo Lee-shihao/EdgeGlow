@@ -76,6 +76,8 @@ struct PanelFonts {
     Font* chip = nullptr;
 };
 
+const int kChipCount = 6;
+
 struct PanelLayout {
     RectF headerIcon;
     RectF headerTitle;
@@ -90,7 +92,7 @@ struct PanelLayout {
     RectF quickButtons[4];
     RectF diagTitle;
     RectF diagRows[4];
-    RectF chips[8];
+    RectF chips[kChipCount];
     RectF statsTitle;
     RectF statsLine1;
     RectF statsLine2;
@@ -102,10 +104,9 @@ const UINT kQuickCommands[4] = {
     EG_CMD_CALIBRATE, EG_CMD_TEST_GLOW, EG_CMD_RESET, kPauseToggleCommand
 };
 
-const UINT kChipCommands[8] = {
-    EG_CMD_TEST_SOLID, EG_CMD_EXPORT_DIAG, EG_CMD_OPEN_LOG_DIR,
-    EG_CMD_SHOW_PREVIEW, EG_CMD_CYCLE_LOG_LEVEL, EG_CMD_DONATE,
-    EG_CMD_GITHUB_STAR, EG_CMD_REPORT_BUG
+const UINT kChipCommands[kChipCount] = {
+    EG_CMD_EXPORT_DIAG, EG_CMD_OPEN_LOG_DIR, EG_CMD_SHOW_PREVIEW,
+    EG_CMD_CYCLE_LOG_LEVEL, EG_CMD_DONATE, EG_CMD_GITHUB_STAR
 };
 
 HWND g_hwnd = nullptr;
@@ -206,6 +207,22 @@ void DrawTextRect(Graphics& g, const wchar_t* text, const RectF& rect, const Fon
         format.SetFormatFlags(StringFormatFlagsNoWrap);
     }
     g.DrawString(text != nullptr ? text : L"", -1, &font, rect, &format, &brush);
+}
+
+float MeasureTextWidth(const wchar_t* text, const Font& font)
+{
+    if (text == nullptr || text[0] == L'\0') {
+        return 0.0f;
+    }
+    Bitmap probe(1, 1, PixelFormat32bppPARGB);
+    Graphics g(&probe);
+    StringFormat format;
+    format.SetFormatFlags(StringFormatFlagsNoWrap);
+    format.SetHotkeyPrefix(HotkeyPrefixNone);
+    RectF bounds;
+    g.MeasureString(text, -1, &font, RectF(0.0f, 0.0f, 4000.0f, 200.0f),
+                    &format, &bounds);
+    return bounds.Width;
 }
 
 // ---------------- Icons ----------------
@@ -395,10 +412,18 @@ void BuildLayout(int width, int height)
     const float headerH = static_cast<float>(S(36));
     g_layout.headerIcon = RectF(margin, headerTop, static_cast<float>(S(32)),
                                 static_cast<float>(S(32)));
+    // 标题按实际字宽布局，避免 "EdgeGlow" 在高 DPI/字体回退时被省略号截断。
+    float titleWidth = static_cast<float>(S(100));
+    if (g_fonts.title != nullptr) {
+        const float measured = MeasureTextWidth(L"EdgeGlow", *g_fonts.title);
+        if (measured + SF(8.0f) > titleWidth) {
+            titleWidth = measured + SF(8.0f);
+        }
+    }
     g_layout.headerTitle = RectF(margin + static_cast<float>(S(44)), headerTop,
-                                 static_cast<float>(S(100)), headerH);
-    g_layout.headerVersion = RectF(margin + static_cast<float>(S(156)), headerTop,
-                                   static_cast<float>(S(100)), headerH);
+                                 titleWidth, headerH);
+    g_layout.headerVersion = RectF(g_layout.headerTitle.X + titleWidth + SF(8.0f),
+                                   headerTop, static_cast<float>(S(100)), headerH);
     g_layout.closeButton = RectF(static_cast<float>(width) - margin - static_cast<float>(S(24)),
                                  headerTop + static_cast<float>(S(6)),
                                  static_cast<float>(S(24)), static_cast<float>(S(24)));
@@ -441,8 +466,9 @@ void BuildLayout(int width, int height)
     const float chipTop = static_cast<float>(S(666));
     const float chipH = static_cast<float>(S(26));
     const float chipGap = static_cast<float>(S(8));
-    const float chipW = (contentW - chipGap * 7.0f) / 8.0f;
-    for (int i = 0; i < 8; ++i) {
+    const float chipW = (contentW - chipGap * static_cast<float>(kChipCount - 1)) /
+                        static_cast<float>(kChipCount);
+    for (int i = 0; i < kChipCount; ++i) {
         g_layout.chips[i] = RectF(margin + static_cast<float>(i) * (chipW + chipGap),
                                   chipTop, chipW, chipH);
     }
@@ -463,7 +489,7 @@ void BuildLayout(int width, int height)
         g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.quickButtons[i]),
                                    kQuickCommands[i]});
     }
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kChipCount; ++i) {
         g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.chips[i]),
                                    kChipCommands[i]});
     }
@@ -721,26 +747,24 @@ void Render(Graphics& g, int width, int height)
     }
 
     // Secondary chips
-    static const wchar_t* const kChipLabels[8] = {
-        EdgeGlow_Text(L"纯红测试", L"Red test"),
+    static const wchar_t* const kChipLabels[kChipCount] = {
         EdgeGlow_Text(L"导出诊断", L"Export diag"),
         EdgeGlow_Text(L"打开日志", L"Open logs"),
         EdgeGlow_Text(L"姿态预览", L"Pose preview"),
         nullptr,
         EdgeGlow_Text(L"支持捐赠", L"Donate"),
-        L"GitHub Star",
-        EdgeGlow_Text(L"反馈 Bug", L"Report bug")
+        L"GitHub Star"
     };
     wchar_t levelLabel[48];
     swprintf(levelLabel, 48, EdgeGlow_Text(L"日志: %ls", L"Log: %ls"),
              Log_GetLevelName());
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < kChipCount; ++i) {
         const bool hovered = (g_hoverIndex == kHitChipBase + i);
         FillRoundRect(g, g_layout.chips[i], SF(8.0f),
                       hovered ? kColorCardHover : kColorCard);
         DrawRoundRect(g, g_layout.chips[i], SF(8.0f),
                       hovered ? kColorCardHoverBorder : kColorCardBorder, 1.0f);
-        DrawTextRect(g, i == 4 ? levelLabel : kChipLabels[i], g_layout.chips[i],
+        DrawTextRect(g, i == 3 ? levelLabel : kChipLabels[i], g_layout.chips[i],
                      *g_fonts.chip,
                      hovered ? kColorTextPrimary : kColorTextSecondary,
                      StringAlignmentCenter, StringAlignmentCenter);

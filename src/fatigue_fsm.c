@@ -29,6 +29,7 @@ enum {
 #define BASE_RATE_TOTAL    100.0f
 #define STRETCH_BONUS      15.0f
 #define AWAY_SAMPLES       2
+#define AWAY_CANCEL_SAMPLES 2   // 连续两帧有效在位才放弃离席恢复进度
 
 static float clamp_nonnegative(float value)
 {
@@ -69,6 +70,7 @@ void FatigueFSM_Reset(FatigueFSM* fsm)
     }
     fsm->fatigue_score = 0.0f;
     fsm->away_sample_count = 0;
+    fsm->present_sample_count = 0;
     fsm->away_elapsed_sec = 0.0f;
     fsm->ring_head = 0;
     fsm->ring_count = 0;
@@ -276,6 +278,7 @@ bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, Fs
 
     if (!pose->present) {
         ++fsm->away_sample_count;
+        fsm->present_sample_count = 0;
         if (fsm->away_sample_count >= AWAY_SAMPLES) {
             state = FSM_AWAY_RESTING;
             fsm->away_elapsed_sec += dt;
@@ -290,7 +293,13 @@ bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, Fs
         }
     } else {
         fsm->away_sample_count = 0;
-        fsm->away_elapsed_sec = 0.0f;
+        // 单帧识别抖动不清空已累计的离席恢复时长；连续在位才视为真正回来。
+        if (fsm->present_sample_count < AWAY_CANCEL_SAMPLES) {
+            ++fsm->present_sample_count;
+        }
+        if (fsm->present_sample_count >= AWAY_CANCEL_SAMPLES) {
+            fsm->away_elapsed_sec = 0.0f;
+        }
         RingPush(fsm, pose);
 
         const float base_w = base_width(fsm);

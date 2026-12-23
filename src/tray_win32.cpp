@@ -378,8 +378,6 @@ void BuildTrayMenuModel(TrayMenuModel& model)
                EdgeGlow_Text(L"支持捐赠", L"Support"), L"WeChat QR", false);
     addCommand(EG_CMD_GITHUB_STAR,
                EdgeGlow_Text(L"关注项目", L"Star on GitHub"), L"GitHub", false);
-    addCommand(EG_CMD_REPORT_BUG,
-               EdgeGlow_Text(L"反馈问题", L"Report a bug"), L"GitHub Issues", false);
     addSeparator();
     addCommand(EG_CMD_EXIT, EdgeGlow_Text(L"退出", L"Exit"), L"", false);
 }

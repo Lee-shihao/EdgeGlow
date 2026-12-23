@@ -56,6 +56,7 @@ typedef struct FatigueFSM {
     bool  has_baseline;
 
     int   away_sample_count;
+    int   present_sample_count;   // 连续在位帧计数：避免单帧抖动清零离席恢复进度
     float away_elapsed_sec;
     FsmState last_state;
     FatigueFlags last_flags;
