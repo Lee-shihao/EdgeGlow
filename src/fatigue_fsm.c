@@ -16,7 +16,7 @@ enum {
 
 #define PRESENCE_CONF      0.35f
 #define USABLE_CONF        0.35f
-#define ABSENT_CONF        0.20f   // 远离在位置信度，接近底噪，判定确认无人
+#define ABSENT_CONF        USABLE_CONF  // 无有效人体且置信度低于可用门槛，判定无人候选
 #define BLIND_LUMA         10.0f   // 近全黑时视觉不可信，禁止判离开
 #define STRETCH_CONF       0.50f
 #define DEFAULT_BASE_W     0.20f
@@ -242,8 +242,8 @@ SampleVerdict FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_lu
         return SAMPLE_UNCERTAIN;
     }
 
-    /* 确认无人：非近全黑、无可靠人体且上半身响应接近底噪，才允许离开恢复。
-       近全黑时视觉不可信，保守计时不衰减；低置信但仍在位(0.20~0.35)同样不衰减。 */
+    /* 确认无人：非近全黑、无可靠人体且上半身置信度低于可用门槛。
+       近全黑时视觉不可信，不判离开。 */
     if (avg_luma >= BLIND_LUMA && !pose->present &&
         pose->avg_confidence < ABSENT_CONF) {
         return SAMPLE_ABSENT;
@@ -253,7 +253,7 @@ SampleVerdict FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_lu
         return SAMPLE_OK;
     }
 
-    /* 暗光、低置信、几何不可信：一律按基础速率计时，不衰减、不加速。 */
+    /* 暗光、低置信、几何不可信：不改变疲劳度，也不改变可观察状态。 */
     return SAMPLE_UNCERTAIN;
 }
 
@@ -330,17 +330,12 @@ bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, Fs
     return true;
 }
 
-void FatigueFSM_TickLowLight(FatigueFSM* fsm, float dt, FsmState* out_state)
+void FatigueFSM_TickUnknown(FatigueFSM* fsm, float dt, FsmState* out_state)
 {
     if (fsm == NULL || out_state == NULL || dt <= 0.0f) {
         return;
     }
-    fsm->fatigue_score = clamp_nonnegative(
-        fsm->fatigue_score + (BASE_RATE_TOTAL / fsm->work_duration_sec) * dt);
-    fsm->away_sample_count = 0;
-    fsm->away_elapsed_sec = 0.0f;
     RingClear(fsm);
     memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
-    fsm->last_state = FSM_NORMAL_WORK;
-    *out_state = FSM_NORMAL_WORK;
+    *out_state = fsm->last_state;
 }

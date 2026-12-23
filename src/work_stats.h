@@ -15,7 +15,7 @@ extern "C" {
 typedef struct WorkStats {
     uint32_t day_key;            // YYYYMMDD 本地日期
     uint32_t version;
-    float    work_sec;           // 当日累计在岗工作时长（含低置信纯计时）
+    float    work_sec;           // 当日累计可确认在岗工作时长
     float    rest_sec;           // 当日累计确认离开/休息时长
     float    poor_posture_sec;   // 当日不良姿态（前倾/低头/僵硬）累计时长
     float    current_streak_sec; // 当前连续在岗时长（确认离开时清零）

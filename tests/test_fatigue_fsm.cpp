@@ -593,7 +593,7 @@ TEST_CASE(FatigueFSM_ResetClearsTransientStateButKeepsBaseline)
     FatigueFSM_Reset(nullptr);
 }
 
-TEST_CASE(FatigueFSM_TickLowLightBehavior)
+TEST_CASE(FatigueFSM_TickUnknownBehavior)
 {
     FatigueFSM fsm;
     FatigueFSM_Init(&fsm, 100.0f, 180.0f);
@@ -606,9 +606,9 @@ TEST_CASE(FatigueFSM_TickLowLightBehavior)
     CHECK_TRUE(fsm.last_flags.leaning);
     CHECK_EQ(fsm.ring_count, 1);
 
-    FatigueFSM_TickLowLight(&fsm, 4.0f, &state);
-    CHECK_NEAR(fsm.fatigue_score, 12.0f + 4.0f, 1e-4f);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    FatigueFSM_TickUnknown(&fsm, 4.0f, &state);
+    CHECK_NEAR(fsm.fatigue_score, 12.0f, 1e-4f);
+    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
     CHECK_EQ(fsm.ring_count, 0);
     CHECK_EQ(fsm.away_sample_count, 0);
     CHECK_FALSE(fsm.last_flags.leaning);
@@ -616,12 +616,12 @@ TEST_CASE(FatigueFSM_TickLowLightBehavior)
     // Invalid arguments leave state untouched.
     FsmState sentinel = FSM_AWAY_RESTING;
     const float scoreBefore = fsm.fatigue_score;
-    FatigueFSM_TickLowLight(nullptr, 4.0f, &sentinel);
+    FatigueFSM_TickUnknown(nullptr, 4.0f, &sentinel);
     CHECK_EQ((int)sentinel, (int)FSM_AWAY_RESTING);
-    FatigueFSM_TickLowLight(&fsm, 4.0f, nullptr);
-    FatigueFSM_TickLowLight(&fsm, 0.0f, &sentinel);
+    FatigueFSM_TickUnknown(&fsm, 4.0f, nullptr);
+    FatigueFSM_TickUnknown(&fsm, 0.0f, &sentinel);
     CHECK_EQ((int)sentinel, (int)FSM_AWAY_RESTING);
-    FatigueFSM_TickLowLight(&fsm, -2.0f, &sentinel);
+    FatigueFSM_TickUnknown(&fsm, -2.0f, &sentinel);
     CHECK_NEAR(fsm.fatigue_score, scoreBefore, 1e-6f);
 }
 
@@ -840,11 +840,11 @@ TEST_CASE(FatigueFSM_ClassifySample_SeparatesUncertainFromAbsent)
     CHECK_TRUE(upper.avg_confidence > 0.35f);
     CHECK_EQ((int)FatigueFSM_ClassifySample(&upper, 80.0f), (int)SAMPLE_OK);
 
-    // P0-2：低置信但非"无响应" → 不确定，绝不衰减。
+    // 低置信且无有效人体：在正常光照下作为离开候选。
     pose = MakePose();
     pose.present = false;
     pose.avg_confidence = 0.24f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_UNCERTAIN);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_ABSENT);
 
     // 近全黑（luma < 10）→ 视觉不可信，不确定，不判离开。
     pose.avg_confidence = 0.05f;
@@ -856,9 +856,9 @@ TEST_CASE(FatigueFSM_ClassifySample_SeparatesUncertainFromAbsent)
     pose.avg_confidence = 0.16f;
     CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 30.0f), (int)SAMPLE_ABSENT);
 
-    // 边界：恰好等于 ABSENT_CONF 时不判无人。
+    // 可用性边界：恰好等于可用门槛时仍判离开候选。
     pose.avg_confidence = 0.20f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_UNCERTAIN);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_ABSENT);
 }
 
 TEST_CASE(FatigueFSM_AwayDecaysFatigueAtRealConfidence)
@@ -890,16 +890,15 @@ TEST_CASE(FatigueFSM_UncertainNeverDecaysFatigue)
     FatigueFSM_SetScore(&fsm, 80.0f);
     FsmState state = FSM_NORMAL_WORK;
 
-    // 模拟 P0-2 场景：人在工位但低置信（present=false, conf=0.24），连续多帧。
+    // 近全黑或几何不可信：连续多帧不积分、不衰减、不切换状态。
     PoseDescriptor lowConf = MakePose();
-    lowConf.present = false;
-    lowConf.avg_confidence = 0.24f;
+    lowConf.present = true;
+    lowConf.avg_confidence = 0.34f;
     for (int i = 0; i < 20; ++i) {
         CHECK_EQ((int)FatigueFSM_ClassifySample(&lowConf, 60.0f), (int)SAMPLE_UNCERTAIN);
-        FatigueFSM_TickLowLight(&fsm, 8.0f, &state);
+        FatigueFSM_TickUnknown(&fsm, 8.0f, &state);
     }
-    // 只增不减：按基础速率累加，绝不衰减。
-    CHECK_TRUE(fsm.fatigue_score > 80.0f);
+    CHECK_NEAR(fsm.fatigue_score, 80.0f, 1e-6f);
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
 }
 

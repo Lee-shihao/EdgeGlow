@@ -119,8 +119,7 @@ void WorkStats_OnSample(WorkStats* stats, float dt, SampleVerdict verdict,
     if (verdict == SAMPLE_ABSENT) {
         stats->rest_sec += dt;
         stats->current_streak_sec = 0.0f;
-    } else {
-        // SAMPLE_OK 与 SAMPLE_UNCERTAIN 均视为在岗（后者为暗光/低置信纯计时）。
+    } else if (verdict == SAMPLE_OK) {
         stats->work_sec += dt;
         stats->current_streak_sec += dt;
         if (stats->current_streak_sec > stats->longest_streak_sec) {

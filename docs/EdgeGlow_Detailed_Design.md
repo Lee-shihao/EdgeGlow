@@ -75,8 +75,7 @@ enum class AppState : uint8_t {
     AWAY_RESTING,       // 离开座位恢复中
     PAUSED_MANUAL,      // 用户手动暂停
     PAUSED_MEETING,     // 摄像头被会议软件占用，静默挂起
-    PAUSED_SYSTEM,      // 锁屏 / 休眠 / 全屏独占挂起
-    LOW_LIGHT_FALLBACK  // 暗光环境降级为纯计时模式
+    PAUSED_SYSTEM       // 锁屏 / 休眠 / 全屏独占挂起
 };
 
 struct PoseMetrics {
@@ -129,9 +128,10 @@ struct SharedState {
    * 创建 `IMFSourceReader` 时，通过 `IMFMediaType` 请求输出 `MFVideoFormat_RGB24`（Media Foundation 底层会自动利用硬件/SIMD 完成 YUY2/NV12 到 RGB24 的色彩空间转换）。
    * 冷启动后按 16×16 网格采样帧签名（亮度与 RGB 均值），等待 AE/AWB 收敛（连续稳定）或达到有界上限，避免固定跳帧抓到未收敛画面。
    * 使用 `stb_image_resize2.h` 的 `stbir_resize_uint8_area`（可分离面积平均 / 缩小无混叠）将 RGB24 等比例缩放至 `192 x 192 x 3` letterbox 缓冲区。
-2. **夜间暗光环境检测**：
-   * 在缩放后的 `192 x 192` 图像上快速计算平均亮度：$L = rac{1}{N}\sum (0.299R + 0.587G + 0.114B)$。
-   * 若 $L < 25$ 且后续模型平均置信度 $< 0.40$，判定为夜间关灯暗光环境，自动切换至 `AppState::LOW_LIGHT_FALLBACK`（降级为按基础速率的纯时间计时模式），避免误判用户已离开座位。
+2. **暗光与低置信处理**：
+   * 在缩放后的 `192 x 192` 图像上计算平均亮度。
+   * 近全黑帧不判断离开，不积分、不衰减、不切换状态。
+   * 正常亮度下，无有效人体且置信度低于可用姿态门槛时，连续两帧判定离开并恢复；不确定帧不会制造独立的“暗光计时”状态，也不会持续累加疲劳。
 3. **ONNX Runtime C API 推理配置**：
    * 模型选用 **MoveNet SinglePose Lightning (INT8 量化版，约 2.5MB)**。
    * 输入张量形状：`[1, 192, 192, 3]`，数据类型为 `ONNX_TENSOR_ELEMENT_DATA_TYPE_UINT8`（直接喂入原始像素值，省去浮点归一化计算）。

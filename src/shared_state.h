@@ -14,8 +14,7 @@ enum class AppState : uint8_t {
     AWAY_RESTING,         // 离开座位恢复中
     PAUSED_MANUAL,        // 用户手动暂停
     PAUSED_MEETING,       // 摄像头被会议软件占用，静默挂起
-    PAUSED_SYSTEM,        // 锁屏 / 休眠 / 全屏独占挂起
-    LOW_LIGHT_FALLBACK    // 暗光环境降级为纯计时模式
+    PAUSED_SYSTEM         // 锁屏 / 休眠 / 全屏独占挂起
 };
 
 enum class RuntimeStatus : uint8_t {
@@ -125,7 +124,6 @@ inline const wchar_t* AppStateText(AppState state)
     case AppState::PAUSED_MANUAL:      return EdgeGlow_Text(L"手动暂停", L"Manually paused");
     case AppState::PAUSED_MEETING:     return EdgeGlow_Text(L"会议占用", L"Meeting / camera occupied");
     case AppState::PAUSED_SYSTEM:      return EdgeGlow_Text(L"系统挂起", L"System suspended");
-    case AppState::LOW_LIGHT_FALLBACK: return EdgeGlow_Text(L"暗光计时", L"Low-light timing");
     default:                           return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }

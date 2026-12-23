@@ -391,9 +391,15 @@ unsigned __stdcall WorkerThread(void* parameter)
             (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
             state->current_state.store(static_cast<AppState>(fsmState));
         } else {
-            // 暗光/低置信/几何不可信：仅按基础速率计时，不衰减、不加速。
-            FatigueFSM_TickLowLight(&fsm, dt, &fsmState);
-            state->current_state.store(AppState::LOW_LIGHT_FALLBACK);
+            // 暗光/低置信/几何不可信：不积分、不衰减、不切换状态。
+            FatigueFSM_TickUnknown(&fsm, dt, &fsmState);
+            if (fsmState == FSM_AWAY_RESTING) {
+                state->current_state.store(AppState::AWAY_RESTING);
+            } else if (fsmState == FSM_SLOUCHING) {
+                state->current_state.store(AppState::SLOUCHING);
+            } else {
+                state->current_state.store(AppState::NORMAL_WORK);
+            }
         }
         const float score = FatigueFSM_GetScore(&fsm);
         state->fatigue_score.store(score);

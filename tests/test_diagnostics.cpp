@@ -268,8 +268,7 @@ TEST_CASE(Diagnostics_AllStatusMappings)
         {static_cast<int>(AppState::AWAY_RESTING), L"离开恢复"},
         {static_cast<int>(AppState::PAUSED_MANUAL), L"手动暂停"},
         {static_cast<int>(AppState::PAUSED_MEETING), L"会议占用"},
-        {static_cast<int>(AppState::PAUSED_SYSTEM), L"系统挂起"},
-        {static_cast<int>(AppState::LOW_LIGHT_FALLBACK), L"暗光计时"}
+        {static_cast<int>(AppState::PAUSED_SYSTEM), L"系统挂起"}
     };
     for (const Mapping& item : appStates) {
         SharedState state;

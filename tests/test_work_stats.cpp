@@ -35,10 +35,10 @@ TEST_CASE(WorkStats_OnSampleAccumulatesByDt)
     WorkStats_OnSample(&stats, 8.0f, SAMPLE_UNCERTAIN, false, 30.0f, &fired);
     CHECK_FALSE(fired);
 
-    CHECK_NEAR(stats.work_sec, 24.0f, 1e-5f);
+    CHECK_NEAR(stats.work_sec, 16.0f, 1e-5f);
     CHECK_NEAR(stats.poor_posture_sec, 8.0f, 1e-5f);
-    CHECK_NEAR(stats.current_streak_sec, 24.0f, 1e-5f);
-    CHECK_NEAR(stats.longest_streak_sec, 24.0f, 1e-5f);
+    CHECK_NEAR(stats.current_streak_sec, 16.0f, 1e-5f);
+    CHECK_NEAR(stats.longest_streak_sec, 16.0f, 1e-5f);
     CHECK_NEAR(stats.rest_sec, 0.0f, 1e-5f);
     CHECK_EQ((int)stats.sample_count, 3);
     CHECK_EQ((int)stats.reminder_count, 0);
@@ -47,7 +47,7 @@ TEST_CASE(WorkStats_OnSampleAccumulatesByDt)
     WorkStats_OnSample(&stats, 16.0f, SAMPLE_ABSENT, false, 0.0f, &fired);
     CHECK_NEAR(stats.rest_sec, 16.0f, 1e-5f);
     CHECK_NEAR(stats.current_streak_sec, 0.0f, 1e-5f);
-    CHECK_NEAR(stats.longest_streak_sec, 24.0f, 1e-5f);
+    CHECK_NEAR(stats.longest_streak_sec, 16.0f, 1e-5f);
 }
 
 TEST_CASE(WorkStats_ReminderRisingEdgeAndReset)

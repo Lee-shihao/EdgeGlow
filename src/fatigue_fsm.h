@@ -43,7 +43,7 @@ typedef struct FatigueFlags {
 // 采样可信度分级：将"确认无人"与"低置信/暗光"严格区分。
 typedef enum SampleVerdict {
     SAMPLE_OK = 0,        // 上半身姿态可用，正常积分
-    SAMPLE_UNCERTAIN,     // 暗光/低置信/几何不可信，仅按基础速率计时，不衰减
+    SAMPLE_UNCERTAIN,     // 暗光/低置信/几何不可信，不改变疲劳或状态
     SAMPLE_ABSENT         // 光照正常且无人体响应，确认离开，进入恢复
 } SampleVerdict;
 
@@ -87,8 +87,8 @@ SampleVerdict FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_lu
 // dt 为采样周期（秒）。返回 false 表示入参非法。
 bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, FsmState* out_state);
 
-// 暗光降级：仅按基础速率计时，不做姿态判定。
-void FatigueFSM_TickLowLight(FatigueFSM* fsm, float dt, FsmState* out_state);
+// 不确定采样：不积分、不衰减、不切换可观察状态。
+void FatigueFSM_TickUnknown(FatigueFSM* fsm, float dt, FsmState* out_state);
 
 #ifdef __cplusplus
 }

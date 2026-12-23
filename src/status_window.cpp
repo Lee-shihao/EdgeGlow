@@ -316,7 +316,6 @@ const wchar_t* StateValueText(AppState state)
     case AppState::PAUSED_MANUAL:      return EdgeGlow_Text(L"手动暂停", L"Manually paused");
     case AppState::PAUSED_MEETING:     return EdgeGlow_Text(L"会议占用", L"Meeting / camera occupied");
     case AppState::PAUSED_SYSTEM:      return EdgeGlow_Text(L"系统挂起", L"System suspended");
-    case AppState::LOW_LIGHT_FALLBACK: return EdgeGlow_Text(L"暗光计时", L"Low-light timing");
     default:                           return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }
