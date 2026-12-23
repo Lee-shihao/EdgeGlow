@@ -753,8 +753,11 @@ TEST_CASE(FatigueFSM_Update_AwayExactZeroScoreResetsElapsed)
 
 TEST_CASE(FatigueFSM_ProductionSchedule_Work50MinRest10Min)
 {
+    CHECK_EQ(EG_WORK_DURATION_SEC, 3000);
+    CHECK_EQ(EG_REST_DURATION_SEC, 600);
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
+    FatigueFSM_Init(&fsm, static_cast<float>(EG_WORK_DURATION_SEC),
+                    static_cast<float>(EG_REST_DURATION_SEC));
     PoseDescriptor pose = MakePose();
     PoseDescriptor absent = MakePose();
     absent.present = false;

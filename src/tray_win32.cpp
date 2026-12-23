@@ -2,8 +2,10 @@
 
 #include "config.h"
 #include "diagnostics.h"
+#include "fatigue_fsm.h"
 #include "logger/logger.h"
 #include "resource.h"
+#include "tray_menu.h"
 
 #include <atomic>
 #include <chrono>
@@ -32,6 +34,10 @@ NOTIFYICONDATAW g_nid = {};
 bool g_iconAdded = false;
 SharedState* g_state = nullptr;
 wchar_t g_statusText[128] = L"EdgeGlow 运行中";
+float g_lastScore = 0.0f;
+std::wstring g_lastPosture = L"等待采样";
+RuntimeStatus g_lastRuntime = RuntimeStatus::STARTING;
+bool g_lastMock = false;
 
 std::atomic<bool> g_userPaused{false};
 std::atomic<long long> g_pauseUntilTicks{0};
@@ -278,6 +284,81 @@ void ApplyResumeState(SharedState* state)
     }
 }
 
+TrayMenuBadgeLevel BadgeLevelFor(RuntimeStatus runtime)
+{
+    switch (runtime) {
+    case RuntimeStatus::RUNNING: return TrayMenuBadgeLevel::Ok;
+    case RuntimeStatus::STARTING: return TrayMenuBadgeLevel::Warn;
+    case RuntimeStatus::STOPPED: return TrayMenuBadgeLevel::Muted;
+    default: return TrayMenuBadgeLevel::Error;
+    }
+}
+
+void BuildTrayMenuModel(TrayMenuModel& model)
+{
+    const int percent = static_cast<int>(g_lastScore > 0.0f ? g_lastScore : 0.0f);
+    const bool paused = Tray_IsUserPaused();
+
+    model.title = L"EdgeGlow";
+    wchar_t subtitle[96] = {};
+    if (paused) {
+        (void)swprintf(subtitle, 96, L"已暂停 · 疲劳度 %d%%", percent);
+    } else {
+        (void)swprintf(subtitle, 96, L"疲劳度 %d%% · %ls", percent,
+                       g_lastPosture.c_str());
+    }
+    model.subtitle = subtitle;
+    if (g_lastMock) {
+        model.badge = L"MOCK";
+        model.badgeLevel = TrayMenuBadgeLevel::Warn;
+    } else {
+        model.badge = RuntimeStatusText(g_lastRuntime);
+        model.badgeLevel = BadgeLevelFor(g_lastRuntime);
+    }
+
+    auto addCommand = [&model](UINT command, const wchar_t* label,
+                               const wchar_t* detail, bool checked) {
+        TrayMenuItem item;
+        item.kind = TrayMenuItem::Kind::Command;
+        item.command = command;
+        item.label = label;
+        if (detail != nullptr) {
+            item.detail = detail;
+        }
+        item.checked = checked;
+        model.items.push_back(item);
+    };
+    auto addSeparator = [&model]() {
+        TrayMenuItem item;
+        item.kind = TrayMenuItem::Kind::Separator;
+        model.items.push_back(item);
+    };
+
+    addCommand(EG_CMD_OPEN_PANEL, L"打开状态面板", L"", false);
+    addSeparator();
+
+    if (paused) {
+        const long long remaining =
+            g_pauseUntilTicks.load() > NowTicks()
+                ? g_pauseUntilTicks.load() - NowTicks()
+                : 0LL;
+        wchar_t detail[32] = {};
+        (void)swprintf(detail, 32, L"剩余 %02lld:%02lld",
+                       remaining / 60, remaining % 60);
+        addCommand(EG_CMD_RESUME, L"恢复提醒", detail, false);
+    } else {
+        addCommand(EG_CMD_PAUSE_30, L"暂停提醒", L"30 分钟", false);
+    }
+
+    addSeparator();
+    addCommand(EG_CMD_CALIBRATE, L"校准标准坐姿", L"", false);
+    addCommand(EG_CMD_RESET, L"重置当前疲劳值", L"", false);
+    addSeparator();
+    addCommand(EG_CMD_AUTOSTART, L"开机自动启动", L"", IsAutoStartEnabled());
+    addSeparator();
+    addCommand(EG_CMD_EXIT, L"退出", L"", false);
+}
+
 void ShowTrayMenu(HWND hwnd)
 {
     POINT point = {};
@@ -285,49 +366,12 @@ void ShowTrayMenu(HWND hwnd)
         return;
     }
 
-    HMENU menu = CreatePopupMenu();
-    if (menu == nullptr) {
-        return;
+    TrayMenuModel model;
+    BuildTrayMenuModel(model);
+    const UINT command = TrayMenu_Popup(hwnd, model, point);
+    if (command != 0) {
+        Tray_OnCommand(hwnd, MAKEWPARAM(command, 0), g_state);
     }
-
-    (void)AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, EG_CMD_STATUS, g_statusText);
-    (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_OPEN_PANEL, L"打开状态面板");
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_SHOW_PREVIEW, L"姿态预览 (关键点/骨架)");
-    (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_CALIBRATE, L"校准标准坐姿");
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_TEST_GLOW, L"测试边缘红光 (3秒)");
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_TEST_SOLID, L"测试纯红边框 (3秒)");
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_RESET, L"重置当前疲劳值");
-
-    HMENU pauseMenu = CreatePopupMenu();
-    if (pauseMenu != nullptr) {
-        (void)AppendMenuW(pauseMenu, MF_STRING, EG_CMD_PAUSE_30, L"暂停 30 分钟");
-        (void)AppendMenuW(pauseMenu, MF_STRING, EG_CMD_PAUSE_60, L"暂停 1 小时");
-        (void)AppendMenuW(pauseMenu, MF_SEPARATOR, 0, nullptr);
-        (void)AppendMenuW(pauseMenu, MF_STRING, EG_CMD_RESUME, L"恢复运行");
-        (void)AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(pauseMenu), L"暂停提醒");
-    }
-
-    (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    (void)AppendMenuW(menu, IsAutoStartEnabled() ? MF_CHECKED : MF_UNCHECKED,
-                      EG_CMD_AUTOSTART, L"开机自动启动");
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_OPEN_LOG_DIR, L"打开日志目录");
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_EXPORT_DIAG, L"导出诊断包");
-
-    wchar_t levelLabel[64] = {};
-    (void)swprintf(levelLabel, 64, L"日志级别: %ls (点击切换)", Log_GetLevelName());
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_CYCLE_LOG_LEVEL, levelLabel);
-
-    (void)AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_DONATE, L"支持 EdgeGlow（可选捐赠）");
-    (void)AppendMenuW(menu, MF_STRING, EG_CMD_EXIT, L"退出");
-
-    (void)SetForegroundWindow(hwnd);
-    (void)TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_LEFTALIGN,
-                           point.x, point.y, hwnd, nullptr);
-    (void)PostMessageW(hwnd, WM_NULL, 0, 0);
-    (void)DestroyMenu(menu);
 }
 
 } // namespace
@@ -371,6 +415,7 @@ void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state)
 
 void Tray_Shutdown(HWND hwnd)
 {
+    TrayMenu_Shutdown();
     (void)WTSUnRegisterSessionNotification(hwnd);
     if (g_iconAdded) {
         (void)Shell_NotifyIconW(NIM_DELETE, &g_nid);
@@ -501,9 +546,9 @@ void Tray_OnSessionChange(HWND hwnd, WPARAM wParam, SharedState* state)
         const long long elapsed = NowTicks() - g_suspendTicks.load();
         LOG_INFO(L"Session unlocked after %lld seconds", elapsed);
         if (g_systemSuspended.load() &&
-            elapsed >= static_cast<long long>(Config_Get()->rest_duration_sec)) {
+            elapsed >= static_cast<long long>(EG_REST_DURATION_SEC)) {
             state->reset_request.store(true);
-            LOG_INFO(L"Lock duration exceeded rest threshold: fatigue reset requested");
+            LOG_INFO(L"Lock duration reached built-in rest duration: fatigue reset requested");
         }
         g_systemSuspended.store(false);
         ApplyResumeState(state);
@@ -529,9 +574,9 @@ bool Tray_OnPowerBroadcast(HWND hwnd, WPARAM wParam, SharedState* state)
         const long long elapsed = NowTicks() - g_suspendTicks.load();
         LOG_INFO(L"System resumed after %lld seconds", elapsed);
         if (g_systemSuspended.load() &&
-            elapsed >= static_cast<long long>(Config_Get()->rest_duration_sec)) {
+            elapsed >= static_cast<long long>(EG_REST_DURATION_SEC)) {
             state->reset_request.store(true);
-            LOG_INFO(L"Suspend duration exceeded rest threshold: fatigue reset requested");
+            LOG_INFO(L"Suspend duration reached built-in rest duration: fatigue reset requested");
         }
         g_systemSuspended.store(false);
         ApplyResumeState(state);
@@ -566,6 +611,10 @@ bool Tray_IsSystemSuspended()
 void Tray_UpdateStatusText(float score, const wchar_t* posture,
                            RuntimeStatus runtime, bool mock_mode)
 {
+    g_lastScore = score;
+    g_lastPosture = posture != nullptr ? posture : L"未知";
+    g_lastRuntime = runtime;
+    g_lastMock = mock_mode;
     const int percent = static_cast<int>(score > 0.0f ? score : 0.0f);
     (void)swprintf(g_statusText, 128, L"EdgeGlow | 疲劳度: %d%% | 姿态: %ls | %ls%ls",
                    percent, posture != nullptr ? posture : L"未知",

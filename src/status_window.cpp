@@ -2,6 +2,7 @@
 
 #include "camera_mf.h"
 #include "config.h"
+#include "fatigue_fsm.h"
 #include "logger/logger.h"
 #include "resource.h"
 #include "tray_win32.h"
@@ -28,7 +29,7 @@ const UINT kPauseToggleCommand = 0xFFFFu;
 
 const int kHitQuickBase = 0;
 const int kHitChipBase = 4;
-const int kHitClose = 9;
+const int kHitClose = 10;
 
 const Color kColorBgTop(255, 21, 23, 28);
 const Color kColorBgBottom(255, 14, 16, 20);
@@ -86,7 +87,7 @@ struct PanelLayout {
     RectF quickButtons[4];
     RectF diagTitle;
     RectF diagRows[4];
-    RectF chips[5];
+    RectF chips[6];
     RectF logTitle;
     RectF logArea;
 };
@@ -95,9 +96,9 @@ const UINT kQuickCommands[4] = {
     EG_CMD_CALIBRATE, EG_CMD_TEST_GLOW, EG_CMD_RESET, kPauseToggleCommand
 };
 
-const UINT kChipCommands[5] = {
+const UINT kChipCommands[6] = {
     EG_CMD_TEST_SOLID, EG_CMD_EXPORT_DIAG, EG_CMD_OPEN_LOG_DIR,
-    EG_CMD_SHOW_PREVIEW, EG_CMD_CYCLE_LOG_LEVEL
+    EG_CMD_SHOW_PREVIEW, EG_CMD_CYCLE_LOG_LEVEL, EG_CMD_DONATE
 };
 
 HWND g_hwnd = nullptr;
@@ -432,8 +433,8 @@ void BuildLayout(int width, int height)
     const float chipTop = static_cast<float>(S(666));
     const float chipH = static_cast<float>(S(26));
     const float chipGap = static_cast<float>(S(8));
-    const float chipW = (contentW - chipGap * 4.0f) / 5.0f;
-    for (int i = 0; i < 5; ++i) {
+    const float chipW = (contentW - chipGap * 5.0f) / 6.0f;
+    for (int i = 0; i < 6; ++i) {
         g_layout.chips[i] = RectF(margin + static_cast<float>(i) * (chipW + chipGap),
                                   chipTop, chipW, chipH);
     }
@@ -448,7 +449,7 @@ void BuildLayout(int width, int height)
         g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.quickButtons[i]),
                                    kQuickCommands[i]});
     }
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 6; ++i) {
         g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.chips[i]),
                                    kChipCommands[i]});
     }
@@ -534,6 +535,17 @@ void Render(Graphics& g, int width, int height)
     DrawTextRect(g, scoreBuffer, g_layout.scoreText, *g_fonts.score,
                  score >= 100.0f ? Color(255, 255, 107, 107) : kColorTextPrimary);
     DrawTextRect(g, L"当前疲劳度", g_layout.scoreLabel, *g_fonts.cardLabel, kColorTextSecondary);
+    {
+        wchar_t rhythmLabel[64] = {};
+        (void)swprintf(rhythmLabel, 64, L"内置节律：%d 分钟工作 · %d 分钟休息",
+                       EG_WORK_DURATION_SEC / 60, EG_REST_DURATION_SEC / 60);
+        const float margin = static_cast<float>(S(24));
+        const RectF rhythmRect(static_cast<float>(width) - margin - static_cast<float>(S(260)),
+                               g_layout.scoreLabel.Y, static_cast<float>(S(260)),
+                               g_layout.scoreLabel.Height);
+        DrawTextRect(g, rhythmLabel, rhythmRect, *g_fonts.log, kColorTextMuted,
+                     StringAlignmentFar);
+    }
     DrawProgressBar(g, g_layout.progressBar, score / 100.0f);
 
     // Summary cards
@@ -582,7 +594,7 @@ void Render(Graphics& g, int width, int height)
     // Quick actions
     DrawTextRect(g, L"快速操作", g_layout.quickTitle, *g_fonts.section, kColorTextPrimary);
     static const wchar_t* const kQuickLabels[4] = {
-        L"姿态校准", L"测试红光", L"重置计时", L"暂停提醒"
+        L"姿态校准", L"测试红光", L"重置疲劳", L"暂停提醒"
     };
     for (int i = 0; i < 4; ++i) {
         const bool hovered = (g_hoverIndex == kHitQuickBase + i);
@@ -683,12 +695,12 @@ void Render(Graphics& g, int width, int height)
     }
 
     // Secondary chips
-    static const wchar_t* const kChipLabels[5] = {
-        L"纯红测试", L"导出诊断", L"打开日志", L"姿态预览", nullptr
+    static const wchar_t* const kChipLabels[6] = {
+        L"纯红测试", L"导出诊断", L"打开日志", L"姿态预览", nullptr, L"支持捐赠"
     };
     wchar_t levelLabel[48];
-    swprintf(levelLabel, 48, L"日志级别: %ls", Log_GetLevelName());
-    for (int i = 0; i < 4; ++i) {
+    swprintf(levelLabel, 48, L"日志: %ls", Log_GetLevelName());
+    for (int i = 0; i < 6; ++i) {
         const bool hovered = (g_hoverIndex == kHitChipBase + i);
         FillRoundRect(g, g_layout.chips[i], SF(8.0f),
                       hovered ? kColorCardHover : kColorCard);

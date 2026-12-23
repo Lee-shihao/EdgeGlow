@@ -26,6 +26,7 @@ add_executable(EdgeGlow WIN32
     src/inference.cpp
     src/overlay_win32.cpp
     src/tray_win32.cpp
+    src/tray_menu.cpp
     src/status_window.cpp
     src/diagnostics.cpp
     src/config.c

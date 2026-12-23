@@ -1,5 +1,6 @@
 #include "fatigue_state.h"
 
+#include "fatigue_fsm.h"
 #include "logger/logger.h"
 
 #include <windows.h>
@@ -101,7 +102,9 @@ float FatigueState_ApplyOfflineDecay(float score, uint64_t saved_at_ms,
     if (saved_at_ms == 0 || now_ms <= saved_at_ms) {
         return score;
     }
-    const float rest = rest_duration_sec > 1.0f ? rest_duration_sec : 600.0f;
+    const float rest = rest_duration_sec > 1.0f
+                           ? rest_duration_sec
+                           : static_cast<float>(EG_REST_DURATION_SEC);
     const double downtimeSec =
         static_cast<double>(now_ms - saved_at_ms) / 1000.0;
     const double recovered =

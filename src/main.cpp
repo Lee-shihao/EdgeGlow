@@ -107,15 +107,15 @@ unsigned __stdcall WorkerThread(void* parameter)
     state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
 
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, static_cast<float>(config->work_duration_sec),
-                    static_cast<float>(config->rest_duration_sec));
+    FatigueFSM_Init(&fsm, static_cast<float>(EG_WORK_DURATION_SEC),
+                    static_cast<float>(EG_REST_DURATION_SEC));
     FatigueState persistedState = {};
     if (FatigueState_Load(&persistedState)) {
         const float restoredScore = FatigueState_ApplyOfflineDecay(
             persistedState.fatigue_score,
             persistedState.saved_at_unix_ms,
             FatigueState_NowUnixMs(),
-            static_cast<float>(config->rest_duration_sec));
+            static_cast<float>(EG_REST_DURATION_SEC));
         FatigueFSM_SetScore(&fsm, restoredScore);
         state->fatigue_score.store(restoredScore);
         LOG_INFO(L"Fatigue state restored: score=%.1f savedAtMs=%llu",
@@ -593,6 +593,8 @@ int EdgeGlowMain(HINSTANCE hInstance)
     LOG_INFO(L"EdgeGlow V%ls starting (build=%ls, launch=%ls)",
              EDGEGLOW_VERSION_TEXT, IsMockBuild() ? L"MOCK" : L"REAL",
              autostartLaunch ? L"autostart" : L"manual");
+    LOG_INFO(L"Built-in rhythm: work=%ds rest=%ds",
+             EG_WORK_DURATION_SEC, EG_REST_DURATION_SEC);
     LOG_INFO(L"Paths: ini=%ls log=%ls", Config_GetIniPath(), Log_GetCurrentFilePath());
 
     EnableDpiAwareness();

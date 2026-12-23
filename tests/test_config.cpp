@@ -24,8 +24,6 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     Config_Init();
     const EdgeGlowConfig* cfg = Config_Get();
     REQUIRE(cfg != nullptr);
-    CHECK_EQ(cfg->work_duration_sec, 3000);
-    CHECK_EQ(cfg->rest_duration_sec, 600);
     CHECK_EQ(cfg->sample_interval_sec, 8);
     CHECK_EQ(cfg->log_level, 2);
     CHECK_EQ(cfg->glow_color_rgb, 15412525);
@@ -40,8 +38,6 @@ TEST_CASE(Config_DefaultsAndWriteAll)
 
     CHECK_TRUE(Config_WriteAll());
     const std::string bytes = ReadFileBytes(ExeIniPath());
-    CHECK_SCONTAINS(bytes, "WorkDurationSec=3000");
-    CHECK_SCONTAINS(bytes, "RestDurationSec=600");
     CHECK_SCONTAINS(bytes, "SampleIntervalSec=8");
     CHECK_SCONTAINS(bytes, "LogLevel=2");
     CHECK_SCONTAINS(bytes, "GlowColorRGB=15412525");
@@ -61,8 +57,6 @@ TEST_CASE(Config_ClampsInjectedValues)
     ClearConfigFiles();
     const std::string ini =
         "[General]\n"
-        "WorkDurationSec=10\n"
-        "RestDurationSec=5\n"
         "SampleIntervalSec=9999\n"
         "LogLevel=9\n"
         "[Overlay]\n"
@@ -78,8 +72,6 @@ TEST_CASE(Config_ClampsInjectedValues)
     Config_Init();
 
     const EdgeGlowConfig* cfg = Config_Get();
-    CHECK_EQ(cfg->work_duration_sec, 60);
-    CHECK_EQ(cfg->rest_duration_sec, 30);
     CHECK_EQ(cfg->sample_interval_sec, 300);
     CHECK_EQ(cfg->log_level, 4);
     CHECK_EQ(cfg->glow_color_rgb, 123);
@@ -96,8 +88,6 @@ TEST_CASE(Config_ClampsLowValuesAndParsesFloats)
     ClearConfigFiles();
     const std::string ini =
         "[General]\n"
-        "WorkDurationSec=1\n"
-        "RestDurationSec=1\n"
         "SampleIntervalSec=0\n"
         "LogLevel=0\n"
         "[Overlay]\n"
@@ -112,8 +102,6 @@ TEST_CASE(Config_ClampsLowValuesAndParsesFloats)
     Config_Init();
 
     const EdgeGlowConfig* cfg = Config_Get();
-    CHECK_EQ(cfg->work_duration_sec, 60);
-    CHECK_EQ(cfg->rest_duration_sec, 30);
     CHECK_EQ(cfg->sample_interval_sec, 1);
     CHECK_EQ(cfg->log_level, 0);
     CHECK_EQ(cfg->min_width_px, 1);
@@ -128,31 +116,28 @@ TEST_CASE(Config_PrefersExeIniOverFallback)
 {
     ClearConfigFiles();
     REQUIRE(WriteFileText(ExeIniPath(),
-                          "[General]\nSampleIntervalSec=5\nRestDurationSec=120\n"));
+                          "[General]\nSampleIntervalSec=5\n"));
     REQUIRE(WriteFileText(FallbackIniPath(),
-                          "[General]\nSampleIntervalSec=9\nWorkDurationSec=999\n"));
+                          "[General]\nSampleIntervalSec=9\n"));
     Config_Init();
 
     const std::wstring exeIni = ExeIniPath();
     CHECK_WSTREQ(Config_GetIniPath(), exeIni.c_str());
     const EdgeGlowConfig* cfg = Config_Get();
     CHECK_EQ(cfg->sample_interval_sec, 5);
-    CHECK_EQ(cfg->rest_duration_sec, 120);
-    CHECK_EQ(cfg->work_duration_sec, 3000);
 }
 
 TEST_CASE(Config_UsesFallbackWhenExeIniMissing)
 {
     ClearConfigFiles();
     REQUIRE(WriteFileText(FallbackIniPath(),
-                          "[General]\nSampleIntervalSec=11\nWorkDurationSec=120\n"));
+                          "[General]\nSampleIntervalSec=11\n"));
     Config_Init();
 
     const std::wstring fallbackIni = FallbackIniPath();
     CHECK_WSTREQ(Config_GetIniPath(), fallbackIni.c_str());
     const EdgeGlowConfig* cfg = Config_Get();
     CHECK_EQ(cfg->sample_interval_sec, 11);
-    CHECK_EQ(cfg->work_duration_sec, 120);
 }
 
 TEST_CASE(Config_WriteBaselinePersistsAndReloads)

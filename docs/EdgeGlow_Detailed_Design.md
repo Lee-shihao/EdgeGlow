@@ -158,14 +158,14 @@ struct SharedState {
 * **长时间僵硬静止**：维护一个长度为 `38`（约 5 分钟）的环形缓冲区，记录人体中心坐标 $x_c = rac{x_5+x_6}{2}, y_c = rac{y_5+y_6}{2}$；若环形缓冲区满且坐标标准差 $\sigma < 0.008$，判定为长时间姿势僵硬。
 
 #### 3. 疲劳度积分与状态转移规则
-设采样周期 $\Delta t = 8	ext{s}$，默认工作周期 $T_{work} = 2700	ext{s}$（45 分钟），基础每秒增速 $V_{base} = rac{100.0}{2700.0} pprox 0.03704 / 	ext{s}$：
+设采样周期 $\Delta t = 8	ext{s}$，内置工作周期 $T_{work} = 3000	ext{s}$（50 分钟），基础每秒增速 $V_{base} = rac{100.0}{3000.0} pprox 0.03333 / 	ext{s}$：
 
 | 当前判定状态 | 触发条件 | 疲劳度积分公式 (`fatigue_score`) | 状态转换说明 |
 | :--- | :--- | :--- | :--- |
 | **NORMAL_WORK** | 在位且姿态正常 | `score += V_base * dt` | 达到 `100.0` 时触发边缘红光 |
 | **SLOUCHING** | 满足前倾、低头或僵硬任一条件 | `score += V_base * 1.5f * dt` | 1.5 倍速加速累积疲劳 |
 | **伸懒腰奖励** | 双腕均在头顶上方 ($y_9 < y_0$ 且 $y_{10} < y_0$，置信度 $> 0.5$) | `score = max(0.0f, score - 15.0f)` | 单次起身伸展动作奖励扣减疲劳值 |
-| **AWAY_RESTING** | 连续 2 次采样未检测到人体关键点 | `score -= (100.0f / 180.0f) * dt` | 累计离开满 **180 秒（3 分钟）** 直接清零 `score = 0.0f` |
+| **AWAY_RESTING** | 连续 2 次采样未检测到人体关键点 | `score -= (100.0f / 600.0f) * dt` | 累计离开满 **600 秒（10 分钟）** 直接清零 `score = 0.0f` |
 
 ---
 
@@ -198,17 +198,19 @@ struct SharedState {
 ### 3.5 系统事件监听与托盘交互 (`tray_win32.cpp`)
 
 1. **系统级挂起与免打扰监听**：
-   * **锁屏监听**：调用 `WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)` 监听 `WM_WTSSESSION_CHANGE`。收到 `WTS_SESSION_LOCK`（用户按 `Win+L` 离开）时立即记录时间戳并挂起采集；收到 `WTS_SESSION_UNLOCK` 时，若锁屏时长 $\ge 180	ext{s}$ 则直接重置 `fatigue_score = 0.0f`。
+   * **锁屏监听**：调用 `WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)` 监听 `WM_WTSSESSION_CHANGE`。收到 `WTS_SESSION_LOCK`（用户按 `Win+L` 离开）时立即记录时间戳并挂起采集；收到 `WTS_SESSION_UNLOCK` 时，若锁屏时长达到内置休息时长（10 分钟）则直接重置 `fatigue_score = 0.0f`。
    * **休眠/睡眠监听**：监听 `WM_POWERBROADCAST` 中的 `PBT_APMSUSPEND` 与 `PBT_APMRESUMEAUTOMATIC`，休眠期间冻结状态机，唤醒后按实际休眠时长结算恢复。
    * **全屏独占免打扰**：每次准备显示红光前调用 `SHQueryUserNotificationState(&state)`，若返回 `QUNS_RUNNING_D3D_FULL_SCREEN`（全屏游戏）或 `QUNS_PRESENTATION_MODE`（PPT 全屏放映），自动推迟视觉提醒至退出全屏后触发。
-2. **系统托盘右键菜单设计**：
-   * **状态栏（置灰展示）**：`EdgeGlow 运行中 | 疲劳度: 42% | 姿态: 良好`
+2. **系统托盘右键菜单设计（`tray_menu.cpp` 深色自绘弹窗）**：
+   * 视觉与状态面板统一：深色渐变背景、圆角描边、悬停高亮、状态徽标；支持键盘方向键/回车/Esc、点击外部关闭、多显示器工作区自动定位；自绘失败时回退原生菜单。
+   * **状态摘要（不可点击）**：标题、疲劳度与姿态/暂停摘要、运行状态徽标。
+   * **打开状态面板**：显示完整面板（双击托盘图标等效）。
+   * **暂停提醒 / 恢复提醒**：单行切换，暂停固定 30 分钟并显示剩余时间。
    * **校准标准坐姿**：点击后 2 秒采集当前坐姿作为基准 $W_{base}, D_{base}$ 并写入配置文件。
-   * **测试边缘红光 (3秒)**：临时激活红光呼吸效果 3 秒，方便用户预览光晕宽度与颜色。
    * **重置当前疲劳值**：手动清零 `fatigue_score`。
-   * **暂停提醒**：子菜单（暂停 30 分钟 / 暂停 1 小时 / 恢复运行）。
    * **开机自动启动**：勾选切换，读写注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`。
    * **退出**：安全置位 `is_running = false`，等待 Worker Thread 退出并清理资源后结束进程。
+   * 调试/诊断/支持类入口（姿态预览、测试红光与纯红边框、导出诊断包、打开日志目录、日志级别、支持捐赠）统一收敛到状态面板，不占用右键菜单。
 
 ---
 
@@ -219,9 +221,8 @@ struct SharedState {
 
 ```ini
 [General]
-WorkDurationSec=2700        ; 标准连续工作时长阈值（默认 45 分钟）
-RestDurationSec=180         ; 离开重置所需休息时长（默认 3 分钟）
 SampleIntervalSec=8         ; 摄像头间歇采样周期（默认 8 秒）
+LogLevel=2                  ; 0 TRACE ~ 4 ERROR
 
 [Overlay]
 GlowColorRGB=15412525       ; 边缘光晕颜色 (0x00EB2D2D 柔和红)
@@ -234,6 +235,8 @@ HasBaseline=0
 BaseShoulderWidth=0.0
 BaseNeckDy=0.0
 ```
+
+> 连续工作/休息节律为内置固定协议值：`EG_WORK_DURATION_SEC = 3000`（50 分钟）、`EG_REST_DURATION_SEC = 600`（10 分钟），不读取 ini 覆盖。
 
 ### 4.2 构建与链接配置 (`CMakeLists.txt`)
 * **编译器与运行时**：采用 MSVC（Visual Studio 2022）或 Clang-CL，开启 `/O2 /MT`（多线程静态链接 C/C++ 运行库），确保最终用户无需安装 VC++ Redistributable 即可运行。

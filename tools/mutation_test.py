@@ -52,13 +52,7 @@ CURATED = {
          "premultiply red divisor 255 -> 256"),
     ],
     "src/config.c": [
-        ("60, 86400", "61, 86400", "work duration lower clamp 60 -> 61"),
-        ("30, 86400", "31, 86400", "rest duration lower clamp 30 -> 31"),
         ("1, 300", "2, 300", "sample interval lower clamp 1 -> 2"),
-        ("\"WorkDurationSec\", 2700, s_ini_path", "\"WorkDurationSec\", 2600, s_ini_path",
-         "default work duration 2700 -> 2600"),
-        ("\"RestDurationSec\", 180, s_ini_path", "\"RestDurationSec\", 170, s_ini_path",
-         "default rest duration 180 -> 170"),
         ("\"SampleIntervalSec\", 8, s_ini_path", "\"SampleIntervalSec\", 9, s_ini_path",
          "default sample interval 8 -> 9"),
         ("\"MaxAlpha\", 175, s_ini_path", "\"MaxAlpha\", 170, s_ini_path",

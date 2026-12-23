@@ -7,6 +7,11 @@
 #define EG_KEYPOINT_COUNT 17
 #define EG_STIFFNESS_WINDOW 38
 
+// 内置久坐节律（工效学 30–60 分钟连续坐姿上限内取 50 分钟；
+// 10 分钟有效休息使疲劳完整清零，工作/恢复速率 5:1）。固定协议值，不开放配置覆盖。
+#define EG_WORK_DURATION_SEC 3000
+#define EG_REST_DURATION_SEC 600
+
 #ifdef __cplusplus
 extern "C" {
 #endif

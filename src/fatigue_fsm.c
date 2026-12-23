@@ -48,8 +48,12 @@ void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_durati
         return;
     }
     memset(fsm, 0, sizeof(*fsm));
-    fsm->work_duration_sec = work_duration_sec > 1.0f ? work_duration_sec : 3000.0f;
-    fsm->rest_duration_sec = rest_duration_sec > 1.0f ? rest_duration_sec : 600.0f;
+    fsm->work_duration_sec = work_duration_sec > 1.0f
+                                 ? work_duration_sec
+                                 : (float)EG_WORK_DURATION_SEC;
+    fsm->rest_duration_sec = rest_duration_sec > 1.0f
+                                 ? rest_duration_sec
+                                 : (float)EG_REST_DURATION_SEC;
     fsm->base_shoulder_width = DEFAULT_BASE_W;
     fsm->base_neck_dy = DEFAULT_BASE_D;
     fsm->last_state = FSM_NORMAL_WORK;

@@ -9,8 +9,6 @@ extern "C" {
 #endif
 
 typedef struct EdgeGlowConfig {
-    int   work_duration_sec;    // 标准连续工作时长阈值，默认 3000（50 分钟）
-    int   rest_duration_sec;    // 离开恢复时间常数，默认 600（10 分钟）
     int   sample_interval_sec;  // 摄像头间歇采样周期，默认 8
     int   log_level;            // 0 TRACE ~ 4 ERROR，默认 2 INFO
 

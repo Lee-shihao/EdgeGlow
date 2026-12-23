@@ -132,12 +132,6 @@ void Config_Init(void)
         copy_wide(s_ini_path, MAX_PATH, exe_ini);
     }
 
-    s_config.work_duration_sec = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"WorkDurationSec", 3000, s_ini_path),
-        60, 86400);
-    s_config.rest_duration_sec = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"RestDurationSec", 600, s_ini_path),
-        30, 86400);
     s_config.sample_interval_sec = clamp_int(
         GetPrivateProfileIntW(EG_SECTION_GENERAL, L"SampleIntervalSec", 8, s_ini_path),
         1, 300);
@@ -168,9 +162,8 @@ void Config_Init(void)
         s_config.max_width_px = s_config.min_width_px;
     }
 
-    LOG_INFO(L"Config loaded: ini=%ls work=%d rest=%d sample=%d logLevel=%d baseline=%d",
-             s_ini_path, s_config.work_duration_sec, s_config.rest_duration_sec,
-             s_config.sample_interval_sec, s_config.log_level,
+    LOG_INFO(L"Config loaded: ini=%ls sample=%d logLevel=%d baseline=%d",
+             s_ini_path, s_config.sample_interval_sec, s_config.log_level,
              s_config.has_baseline ? 1 : 0);
     if (s_config.sample_interval_sec < 3) {
         LOG_WARN(L"SampleIntervalSec=%d is a debugging setting; production default is 8s",
@@ -192,8 +185,6 @@ bool Config_WriteAll(void)
 {
     bool ok = true;
 
-    if (!write_int(EG_SECTION_GENERAL, L"WorkDurationSec", s_config.work_duration_sec)) ok = false;
-    if (!write_int(EG_SECTION_GENERAL, L"RestDurationSec", s_config.rest_duration_sec)) ok = false;
     if (!write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec)) ok = false;
     if (!write_int(EG_SECTION_GENERAL, L"LogLevel", s_config.log_level)) ok = false;
 
