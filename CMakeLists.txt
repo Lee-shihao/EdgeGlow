@@ -36,6 +36,7 @@ add_executable(EdgeGlow WIN32
     src/logger/logger.cpp
     src/overlay_math.cpp
     src/preview_window.cpp
+    src/donation_window.cpp
     src/video_convert.cpp
     src/resource.rc
 )

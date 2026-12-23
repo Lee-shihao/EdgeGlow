@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "diagnostics.h"
+#include "donation_window.h"
 #include "fatigue_fsm.h"
 #include "logger/logger.h"
 #include "resource.h"
@@ -237,33 +238,8 @@ void OpenLogDirectory(HWND hwnd)
 
 void OpenDonationQRCode(HWND hwnd)
 {
-    wchar_t exePath[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    if (length == 0 || length >= MAX_PATH) {
-        LOG_WARN(L"Open donation QR failed: executable path unavailable");
-        return;
-    }
-
-    wchar_t* separator = wcsrchr(exePath, L'\\');
-    if (separator == nullptr) {
-        LOG_WARN(L"Open donation QR failed: executable directory unavailable");
-        return;
-    }
-    separator[1] = L'\0';
-
-    wchar_t qrPath[MAX_PATH] = {};
-    (void)swprintf(qrPath, MAX_PATH, L"%lsassets\\wechat-donate.jpg", exePath);
-    const DWORD attributes = GetFileAttributesW(qrPath);
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        LOG_WARN(L"Open donation QR failed: QR image not found");
-        return;
-    }
-
-    const HINSTANCE result = ShellExecuteW(hwnd, L"open", qrPath,
-                                           nullptr, nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<INT_PTR>(result) <= 32) {
-        LOG_WARN(L"Open donation QR failed: ShellExecuteW error");
-    }
+    (void)hwnd;
+    DonationWindow_Show();
 }
 
 void CycleLogLevel()
@@ -357,6 +333,8 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     addCommand(EG_CMD_RESET, L"重置当前疲劳值", L"", false);
     addSeparator();
     addCommand(EG_CMD_AUTOSTART, L"开机自动启动", L"", IsAutoStartEnabled());
+    addSeparator();
+    addCommand(EG_CMD_DONATE, L"支持捐赠", L"微信二维码", false);
     addSeparator();
     addCommand(EG_CMD_EXIT, L"退出", L"", false);
 }

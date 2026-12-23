@@ -2,6 +2,7 @@
 
 #include "camera_mf.h"
 #include "config.h"
+#include "donation_window.h"
 #include "fatigue_fsm.h"
 #include "fatigue_state.h"
 #include "inference.h"
@@ -733,6 +734,9 @@ int EdgeGlowMain(HINSTANCE hInstance)
     if (!PreviewWindow_Init(hInstance, &g_state)) {
         LOG_WARN(L"Pose preview window initialization failed");
     }
+    if (!DonationWindow_Init(hInstance)) {
+        LOG_WARN(L"Donation window initialization failed");
+    }
     // Debug shortcut: EdgeGlow.exe --preview opens the skeleton preview on start.
     if (wcsstr(GetCommandLineW(), L"--preview") != nullptr) {
         PreviewWindow_Show();
@@ -798,6 +802,7 @@ int EdgeGlowMain(HINSTANCE hInstance)
         g_animationTimerId = 0;
     }
     Tray_Shutdown(g_hwnd);
+    DonationWindow_Shutdown();
     PreviewWindow_Shutdown();
     StatusWindow_Shutdown();
     Overlay_Shutdown();
