@@ -242,6 +242,27 @@ void OpenDonationQRCode(HWND hwnd)
     DonationWindow_Show();
 }
 
+void OpenGitHubRepository(HWND hwnd)
+{
+    const HINSTANCE result = ShellExecuteW(
+        hwnd, L"open", L"https://github.com/Lee-shihao/EdgeGlow",
+        nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        LOG_WARN(L"Open GitHub repository failed: ShellExecuteW error");
+    }
+}
+
+void OpenBugReport(HWND hwnd)
+{
+    const HINSTANCE result = ShellExecuteW(
+        hwnd, L"open",
+        L"https://github.com/Lee-shihao/EdgeGlow/issues/new/choose",
+        nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        LOG_WARN(L"Open bug report failed: ShellExecuteW error");
+    }
+}
+
 void CycleLogLevel()
 {
     const int next = ((int)Log_GetLevel() + 1) % 5;
@@ -335,6 +356,8 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     addCommand(EG_CMD_AUTOSTART, L"开机自动启动", L"", IsAutoStartEnabled());
     addSeparator();
     addCommand(EG_CMD_DONATE, L"支持捐赠", L"微信二维码", false);
+    addCommand(EG_CMD_GITHUB_STAR, L"关注项目", L"GitHub Star", false);
+    addCommand(EG_CMD_REPORT_BUG, L"反馈问题", L"提交 Bug", false);
     addSeparator();
     addCommand(EG_CMD_EXIT, L"退出", L"", false);
 }
@@ -505,6 +528,14 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
     case EG_CMD_DONATE:
         LOG_INFO(L"User command: open donation QR");
         OpenDonationQRCode(hwnd);
+        break;
+    case EG_CMD_GITHUB_STAR:
+        LOG_INFO(L"User command: open GitHub repository");
+        OpenGitHubRepository(hwnd);
+        break;
+    case EG_CMD_REPORT_BUG:
+        LOG_INFO(L"User command: open bug report");
+        OpenBugReport(hwnd);
         break;
     case EG_CMD_EXIT:
         LOG_INFO(L"User command: exit");

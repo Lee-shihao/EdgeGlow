@@ -87,7 +87,7 @@ struct PanelLayout {
     RectF quickButtons[4];
     RectF diagTitle;
     RectF diagRows[4];
-    RectF chips[6];
+    RectF chips[8];
     RectF statsTitle;
     RectF statsLine1;
     RectF statsLine2;
@@ -99,9 +99,10 @@ const UINT kQuickCommands[4] = {
     EG_CMD_CALIBRATE, EG_CMD_TEST_GLOW, EG_CMD_RESET, kPauseToggleCommand
 };
 
-const UINT kChipCommands[6] = {
+const UINT kChipCommands[8] = {
     EG_CMD_TEST_SOLID, EG_CMD_EXPORT_DIAG, EG_CMD_OPEN_LOG_DIR,
-    EG_CMD_SHOW_PREVIEW, EG_CMD_CYCLE_LOG_LEVEL, EG_CMD_DONATE
+    EG_CMD_SHOW_PREVIEW, EG_CMD_CYCLE_LOG_LEVEL, EG_CMD_DONATE,
+    EG_CMD_GITHUB_STAR, EG_CMD_REPORT_BUG
 };
 
 HWND g_hwnd = nullptr;
@@ -436,8 +437,8 @@ void BuildLayout(int width, int height)
     const float chipTop = static_cast<float>(S(666));
     const float chipH = static_cast<float>(S(26));
     const float chipGap = static_cast<float>(S(8));
-    const float chipW = (contentW - chipGap * 5.0f) / 6.0f;
-    for (int i = 0; i < 6; ++i) {
+    const float chipW = (contentW - chipGap * 7.0f) / 8.0f;
+    for (int i = 0; i < 8; ++i) {
         g_layout.chips[i] = RectF(margin + static_cast<float>(i) * (chipW + chipGap),
                                   chipTop, chipW, chipH);
     }
@@ -458,7 +459,7 @@ void BuildLayout(int width, int height)
         g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.quickButtons[i]),
                                    kQuickCommands[i]});
     }
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 8; ++i) {
         g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.chips[i]),
                                    kChipCommands[i]});
     }
@@ -704,12 +705,13 @@ void Render(Graphics& g, int width, int height)
     }
 
     // Secondary chips
-    static const wchar_t* const kChipLabels[6] = {
-        L"纯红测试", L"导出诊断", L"打开日志", L"姿态预览", nullptr, L"支持捐赠"
+    static const wchar_t* const kChipLabels[8] = {
+        L"纯红测试", L"导出诊断", L"打开日志", L"姿态预览",
+        nullptr, L"支持捐赠", L"GitHub Star", L"反馈 Bug"
     };
     wchar_t levelLabel[48];
     swprintf(levelLabel, 48, L"日志: %ls", Log_GetLevelName());
-    for (int i = 0; i < 6; ++i) {
+    for (int i = 0; i < 8; ++i) {
         const bool hovered = (g_hoverIndex == kHitChipBase + i);
         FillRoundRect(g, g_layout.chips[i], SF(8.0f),
                       hovered ? kColorCardHover : kColorCard);

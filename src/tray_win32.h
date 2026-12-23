@@ -20,7 +20,9 @@ enum EdgeGlowCommand : UINT {
     EG_CMD_EXPORT_DIAG = 13,
     EG_CMD_CYCLE_LOG_LEVEL = 14,
     EG_CMD_SHOW_PREVIEW = 15,
-    EG_CMD_DONATE = 16
+    EG_CMD_DONATE = 16,
+    EG_CMD_GITHUB_STAR = 17,
+    EG_CMD_REPORT_BUG = 18
 };
 
 static const UINT EG_TRAY_MESSAGE = WM_APP + 1;

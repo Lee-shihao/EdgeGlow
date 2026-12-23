@@ -154,8 +154,8 @@ bool CreateResources()
         return false;
     }
     g_titleFont = new Font(g_family, static_cast<REAL>(S(20)), FontStyleBold, UnitPixel);
-    g_textFont = new Font(g_family, static_cast<REAL>(S(14)), FontStyleRegular, UnitPixel);
-    g_smallFont = new Font(g_family, static_cast<REAL>(S(12)), FontStyleRegular, UnitPixel);
+    g_textFont = new Font(g_family, static_cast<REAL>(S(13)), FontStyleRegular, UnitPixel);
+    g_smallFont = new Font(g_family, static_cast<REAL>(S(11)), FontStyleRegular, UnitPixel);
     return g_titleFont != nullptr && g_textFont != nullptr && g_smallFont != nullptr;
 }
 
@@ -204,14 +204,21 @@ void Render(Graphics& g, int width, int height)
     DrawRoundRect(g, card, SF(14.0f), kColorCardBorder, 1.0f);
 
     const float qrSize = SF(300.0f);
-    const float qrX = (static_cast<float>(width) - qrSize) * 0.5f;
-    const float qrY = SF(88.0f);
     if (g_qrImage != nullptr) {
+        const float imageW = static_cast<float>(g_qrImage->GetWidth());
+        const float imageH = static_cast<float>(g_qrImage->GetHeight());
+        const float scale = std::min(qrSize / imageW, qrSize / imageH);
+        const float drawW = imageW * scale;
+        const float drawH = imageH * scale;
+        const float qrX = (static_cast<float>(width) - drawW) * 0.5f;
+        const float qrY = SF(88.0f) + (qrSize - drawH) * 0.5f;
         g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
         g.DrawImage(g_qrImage,
                     Rect(static_cast<INT>(qrX), static_cast<INT>(qrY),
-                         static_cast<INT>(qrSize), static_cast<INT>(qrSize)));
+                         static_cast<INT>(drawW), static_cast<INT>(drawH)));
     } else {
+        const float qrX = (static_cast<float>(width) - qrSize) * 0.5f;
+        const float qrY = SF(88.0f);
         const RectF missing(qrX, qrY, qrSize, qrSize);
         FillRoundRect(g, missing, SF(10.0f), kColorBgBottom);
         DrawText(g, L"二维码加载失败", missing, *g_textFont,
