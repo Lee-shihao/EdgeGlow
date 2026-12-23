@@ -8,6 +8,7 @@
 #include "localization.h"
 #include "resource.h"
 #include "tray_menu.h"
+#include "version.h"
 
 #include <atomic>
 #include <chrono>
@@ -299,7 +300,9 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     const int percent = static_cast<int>(g_lastScore > 0.0f ? g_lastScore : 0.0f);
     const bool paused = Tray_IsUserPaused();
 
-    model.title = L"EdgeGlow";
+    wchar_t menuTitle[64] = {};
+    (void)swprintf(menuTitle, 64, L"EdgeGlow v%ls", EDGEGLOW_VERSION_TEXT);
+    model.title = menuTitle;
     wchar_t subtitle[96] = {};
     if (paused) {
         (void)swprintf(subtitle, 96,

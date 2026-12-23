@@ -6,6 +6,7 @@
 #include "logger/logger.h"
 #include "localization.h"
 #include "resource.h"
+#include "version.h"
 #include "tray_win32.h"
 
 #include <objbase.h>
@@ -78,6 +79,7 @@ struct PanelFonts {
 struct PanelLayout {
     RectF headerIcon;
     RectF headerTitle;
+    RectF headerVersion;
     RectF statusPill;
     RectF closeButton;
     RectF scoreText;
@@ -395,7 +397,9 @@ void BuildLayout(int width, int height)
     g_layout.headerIcon = RectF(margin, headerTop, static_cast<float>(S(32)),
                                 static_cast<float>(S(32)));
     g_layout.headerTitle = RectF(margin + static_cast<float>(S(44)), headerTop,
-                                 static_cast<float>(S(240)), headerH);
+                                 static_cast<float>(S(100)), headerH);
+    g_layout.headerVersion = RectF(margin + static_cast<float>(S(156)), headerTop,
+                                   static_cast<float>(S(100)), headerH);
     g_layout.closeButton = RectF(static_cast<float>(width) - margin - static_cast<float>(S(24)),
                                  headerTop + static_cast<float>(S(6)),
                                  static_cast<float>(S(24)), static_cast<float>(S(24)));
@@ -514,6 +518,10 @@ void Render(Graphics& g, int width, int height)
     // Header
     DrawHeaderIcon(g, g_layout.headerIcon);
     DrawTextRect(g, L"EdgeGlow", g_layout.headerTitle, *g_fonts.title, kColorTextPrimary);
+    wchar_t versionText[32];
+    swprintf(versionText, 32, L"v%ls", EDGEGLOW_VERSION_TEXT);
+    DrawTextRect(g, versionText, g_layout.headerVersion,
+                 *g_fonts.small, kColorTextMuted);
 
     StatusLevel headerLevel = StatusLevel::Ok;
     switch (runtime) {
