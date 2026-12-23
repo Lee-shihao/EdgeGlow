@@ -214,6 +214,40 @@ TEST_CASE(Logger_LogFileOpenFailureIsHandled)
     CHECK_TRUE(DirectoryExists(logs));
 }
 
+TEST_CASE(Logger_RotatesWhenFileExceedsLimit)
+{
+    Log_Init();
+    Log_SetLevel(LOG_LEVEL_INFO);
+    CHECK_FALSE(Log_SetMaxFileBytes(100));
+    CHECK_FALSE(Log_SetMaxFileBytes(100LL * 1024 * 1024));
+    CHECK_TRUE(Log_SetMaxFileBytes(4096));
+
+    Log_Init();
+    Log_SetLevel(LOG_LEVEL_INFO);
+    Log_Write(LOG_LEVEL_INFO, L"rotate-init");
+    const std::wstring logPath = Log_GetCurrentFilePath();
+    REQUIRE(!logPath.empty());
+    const std::wstring backupPath = logPath + L".1";
+    DeleteFileIfExists(logPath);
+    DeleteFileIfExists(backupPath);
+    Log_Init();
+    Log_SetLevel(LOG_LEVEL_INFO);
+
+    // 写入足够多的日志以触发轮转（每行约 120 字节）。
+    for (int i = 0; i < 80; ++i) {
+        Log_Write(LOG_LEVEL_INFO, L"rotate-marker-%03d payload-abcdefghijklmnopqrstuvwxyz", i);
+    }
+    CHECK_TRUE(FileExists(backupPath));
+    CHECK_TRUE(FileExists(logPath));
+    CHECK_TRUE(ReadFileBytes(logPath).size() <= 4096);
+    CHECK_TRUE(ReadFileBytes(backupPath).size() > 0);
+    CHECK_SCONTAINS(ReadFileBytes(backupPath), "rotate-marker-");
+
+    Log_SetMaxFileBytes(8LL * 1024 * 1024);
+    DeleteFileIfExists(backupPath);
+    Log_Init();
+}
+
 TEST_CASE(Logger_WriteAfterShutdownDoesNotCreateFile)
 {
     Log_Shutdown();

@@ -40,6 +40,13 @@ typedef struct FatigueFlags {
     bool stiff;
 } FatigueFlags;
 
+// 采样可信度分级：将"确认无人"与"低置信/暗光"严格区分。
+typedef enum SampleVerdict {
+    SAMPLE_OK = 0,        // 上半身姿态可用，正常积分
+    SAMPLE_UNCERTAIN,     // 暗光/低置信/几何不可信，仅按基础速率计时，不衰减
+    SAMPLE_ABSENT         // 光照正常且无人体响应，确认离开，进入恢复
+} SampleVerdict;
+
 typedef struct FatigueFSM {
     float fatigue_score;
     float work_duration_sec;
@@ -71,8 +78,11 @@ float FatigueFSM_GetScore(const FatigueFSM* fsm);
 // kp[i][0] = y, kp[i][1] = x, kp[i][2] = score，坐标均归一化到 [0,1]。
 void FatigueFSM_ComputePose(const float kp[EG_KEYPOINT_COUNT][3], PoseDescriptor* out);
 
-// 姿态可信度闸门：低置信度或几何上不可信的关键点不应进入状态机。
-bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose, float detection_confidence);
+// 姿态可信度闸门：仅依据上半身 7 点置信度与几何合理性，不引入被遮挡的下半身分数。
+bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose);
+
+// 采样分级：把"确认无人"与"低置信/暗光"分离，避免低置信时误衰减疲劳。
+SampleVerdict FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma);
 
 // dt 为采样周期（秒）。返回 false 表示入参非法。
 bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, FsmState* out_state);

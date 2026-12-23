@@ -26,19 +26,19 @@ TEST_CASE(OverlayMath_GlowParams_BorderWidth)
 
 TEST_CASE(OverlayMath_GlowParams_Alpha)
 {
-    // max_alpha = 175 -> min_alpha = max(35, 43) = 43.
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, -1.0f, 16, 40, 175).alpha, 43);
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 175).alpha, 43);
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 175).alpha, 109);
+    // max_alpha = 175 -> min_alpha = max(70, 87) = 87.
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, -1.0f, 16, 40, 175).alpha, 87);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 175).alpha, 87);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 175).alpha, 131);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 175).alpha, 175);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 2.0f, 16, 40, 175).alpha, 175);
 
-    // max_alpha = 100 -> min_alpha = max(35, 25) = 35.
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 100).alpha, 35);
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 100).alpha, 67);
+    // max_alpha = 100 -> min_alpha = max(70, 50) = 70.
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 100).alpha, 70);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 100).alpha, 85);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 100).alpha, 100);
 
-    // max_alpha below 35 must not make min_alpha exceed max_alpha.
+    // max_alpha below 70 must not make min_alpha exceed max_alpha.
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 20).alpha, 20);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 20).alpha, 20);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 0).alpha, 0);

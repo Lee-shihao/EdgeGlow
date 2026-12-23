@@ -189,7 +189,7 @@ struct SharedState {
    * 当 `fatigue_score < 100.0f` 且未开启测试预览时，所有光晕窗口保持 `SW_HIDE` 隐藏状态，主线程阻塞在 `GetMessage`，**GPU 与渲染 CPU 占用严格为 0%**。
    * 当 `fatigue_score >= 100.0f` 时，调用 `ShowWindow(hwnd, SW_SHOWNOACTIVATE)` 显示窗口，并启动 `SetTimer(hwnd, TIMER_ANIM, 33, NULL)`（约 30fps）按正弦波计算呼吸透明度：
      $$lpha(t) = lpha_{min} + (lpha_{max} - lpha_{min}) \cdot rac{1 + \sin(2\pi f t)}{2}$$
-     （默认 $lpha_{min} = 45, lpha_{max} = 175$，呼吸频率 $f = 0.4	ext{Hz}$），通过 `UpdateLayeredWindow` 提交给桌面窗口管理器（DWM）无闪烁合成。
+     （默认 $lpha_{min} = 105, lpha_{max} = 210$，谷值不低于峰值的 1/2 且至少 70，呼吸频率 $f = 0.4	ext{Hz}$），通过 `UpdateLayeredWindow` 提交给桌面窗口管理器（DWM）无闪烁合成。
 4. **多显示器热插拔支持**：
    * 初始化及收到 `WM_DISPLAYCHANGE` 消息时，调用 `EnumDisplayMonitors` 遍历所有活跃显示器的虚拟桌面坐标矩形（`MONITORINFO::rcMonitor`），动态创建或销毁对应显示器的覆盖窗口。
 
@@ -226,9 +226,9 @@ LogLevel=2                  ; 0 TRACE ~ 4 ERROR
 
 [Overlay]
 GlowColorRGB=15412525       ; 边缘光晕颜色 (0x00EB2D2D 柔和红)
-MinWidthPx=16               ; 初始光晕宽度（像素）
-MaxWidthPx=40               ; 最大光晕宽度（像素）
-MaxAlpha=175                ; 呼吸峰值透明度 (0~255)
+MinWidthPx=20               ; 初始光晕宽度（像素）
+MaxWidthPx=48               ; 最大光晕宽度（像素）
+MaxAlpha=210                ; 呼吸峰值透明度 (0~255)
 
 [Calibration]
 HasBaseline=0

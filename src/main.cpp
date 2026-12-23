@@ -13,6 +13,7 @@
 #include "status_window.h"
 #include "tray_win32.h"
 #include "version.h"
+#include "work_stats.h"
 
 #include <objbase.h>
 #include <gdiplus.h>
@@ -131,6 +132,24 @@ unsigned __stdcall WorkerThread(void* parameter)
     }
     state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
 
+    WorkStats stats;
+    WorkStats_Load(&stats);
+    const uint32_t startupDay = WorkStats_LocalDayKey();
+    if (startupDay != 0 && WorkStats_RollDay(&stats, startupDay)) {
+        LOG_INFO(L"Work stats: new day %u, previous archived", startupDay);
+    }
+    const auto publishStats = [&]() {
+        AcquireSRWLockExclusive(&state->telemetry_lock);
+        state->today_work_sec = stats.work_sec;
+        state->today_rest_sec = stats.rest_sec;
+        state->today_poor_sec = stats.poor_posture_sec;
+        state->current_streak_sec = stats.current_streak_sec;
+        state->longest_streak_sec = stats.longest_streak_sec;
+        state->today_reminders = stats.reminder_count;
+        ReleaseSRWLockExclusive(&state->telemetry_lock);
+    };
+    publishStats();
+
     FatigueFSM fsm;
     FatigueFSM_Init(&fsm, static_cast<float>(EG_WORK_DURATION_SEC),
                     static_cast<float>(EG_REST_DURATION_SEC));
@@ -180,7 +199,6 @@ unsigned __stdcall WorkerThread(void* parameter)
     float keypoints[EG_INFERENCE_KEYPOINTS][3] = {};
     const float dt = static_cast<float>(config->sample_interval_sec);
     AppState previousState = AppState::NORMAL_WORK;
-    int invalidPoseStreak = 0;
     ULONGLONG lastStateSaveTick = GetTickCount64();
     static const int kKeypointIndices[7] = {0, 3, 4, 5, 6, 9, 10};
     const ULONGLONG kStateSaveIntervalMs = 30000;
@@ -206,7 +224,14 @@ unsigned __stdcall WorkerThread(void* parameter)
         const ULONGLONG nowTick = GetTickCount64();
         if (nowTick - lastStateSaveTick >= kStateSaveIntervalMs) {
             saveFatigueState();
+            (void)WorkStats_Save(&stats);
             lastStateSaveTick = nowTick;
+        }
+        const uint32_t today = WorkStats_LocalDayKey();
+        if (today != 0 && WorkStats_RollDay(&stats, today)) {
+            LOG_INFO(L"Work stats: rolled to new day %u", today);
+            (void)WorkStats_Save(&stats);
+            publishStats();
         }
 
         CaptureTransform transform = {};
@@ -248,9 +273,8 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
 
         SecureZeroMemory(keypoints, sizeof(keypoints));
-        float averageConfidence = 0.0f;
         const ULONGLONG inferenceStart = GetTickCount64();
-        const bool inferred = Inference_Run(g_frame, keypoints, &averageConfidence);
+        const bool inferred = Inference_Run(g_frame, keypoints, nullptr);
         const float inferenceMs = static_cast<float>(GetTickCount64() - inferenceStart);
         if (inferred) {
             AcquireSRWLockExclusive(&state->telemetry_lock);
@@ -319,14 +343,17 @@ unsigned __stdcall WorkerThread(void* parameter)
         PoseDescriptor pose = {};
         FatigueFSM_ComputePose(keypoints, &pose);
         SecureZeroMemory(keypoints, sizeof(keypoints));
+        const SampleVerdict verdict = FatigueFSM_ClassifySample(&pose, averageLuma);
 
         if (state->reset_request.exchange(false)) {
             FatigueFSM_Reset(&fsm);
+            WorkStats_OnReset(&stats);
             LOG_INFO(L"Fatigue score reset by user");
             saveFatigueState();
         }
         if (state->calibrate_request.exchange(false)) {
-            if (pose.present && pose.shoulder_width > 0.0f && pose.neck_dy > 0.0f) {
+            // 校准与运行时必须使用同一质量门控，避免坏帧污染并持久化基准。
+            if (verdict == SAMPLE_OK) {
                 FatigueFSM_SetBaseline(&fsm, pose.shoulder_width, pose.neck_dy);
                 const bool saved = Config_WriteBaseline(pose.shoulder_width, pose.neck_dy);
                 state->calib_status.store(saved ? 2 : 4);
@@ -336,47 +363,49 @@ unsigned __stdcall WorkerThread(void* parameter)
                 state->baseline_pose.nose_to_shoulder_dy = pose.neck_dy;
                 ReleaseSRWLockExclusive(&state->calib_lock);
                 if (saved) {
-                    LOG_INFO(L"Calibration baseline saved: shoulder=%.4f neck=%.4f",
-                             pose.shoulder_width, pose.neck_dy);
+                    LOG_INFO(L"Calibration baseline saved: shoulder=%.4f neck=%.4f conf=%.3f",
+                             pose.shoulder_width, pose.neck_dy, pose.avg_confidence);
                 } else {
                     state->calib_status.store(4);
                     LOG_ERROR(L"Calibration baseline computed but config save failed");
                 }
             } else {
                 state->calib_status.store(3);
-                LOG_WARN(L"Calibration failed: no valid pose (present=%d shoulder=%.4f neck=%.4f)",
-                         pose.present ? 1 : 0, pose.shoulder_width, pose.neck_dy);
+                LOG_WARN(L"Calibration failed: no valid pose (verdict=%d present=%d "
+                         L"shoulder=%.4f neck=%.4f conf=%.3f luma=%.1f)",
+                         (int)verdict, pose.present ? 1 : 0, pose.shoulder_width,
+                         pose.neck_dy, pose.avg_confidence, averageLuma);
             }
         }
 
         FsmState fsmState = FSM_NORMAL_WORK;
-        const bool poseUsable = FatigueFSM_IsPoseUsable(&pose, averageConfidence);
-        const bool lowLight = (averageLuma < 25.0f && averageConfidence < 0.40f);
-        if (lowLight) {
-            invalidPoseStreak = 0;
+        const bool poseUsable = (verdict == SAMPLE_OK);
+        const bool lowLight = (verdict == SAMPLE_UNCERTAIN);
+        if (verdict == SAMPLE_ABSENT) {
+            // 非近全黑且确认无人：进入离开恢复并衰减疲劳。
+            (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
+            state->current_state.store(static_cast<AppState>(fsmState));
+        } else if (verdict == SAMPLE_OK) {
+            (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
+            state->current_state.store(static_cast<AppState>(fsmState));
+        } else {
+            // 暗光/低置信/几何不可信：仅按基础速率计时，不衰减、不加速。
             FatigueFSM_TickLowLight(&fsm, dt, &fsmState);
             state->current_state.store(AppState::LOW_LIGHT_FALLBACK);
-        } else if (!pose.present) {
-            // 画面中无有效人体：交由 FSM 进入离开恢复。
-            invalidPoseStreak = 0;
-            (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
-            state->current_state.store(static_cast<AppState>(fsmState));
-        } else if (!poseUsable) {
-            // 有检测但低置信/几何不可信：单帧保持，连续两帧才降级为纯计时。
-            if (invalidPoseStreak < 2) {
-                ++invalidPoseStreak;
-            }
-            if (invalidPoseStreak >= 2) {
-                FatigueFSM_TickLowLight(&fsm, dt, &fsmState);
-                state->current_state.store(AppState::LOW_LIGHT_FALLBACK);
-            }
-        } else {
-            invalidPoseStreak = 0;
-            (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
-            state->current_state.store(static_cast<AppState>(fsmState));
         }
         const float score = FatigueFSM_GetScore(&fsm);
         state->fatigue_score.store(score);
+
+        bool reminderFired = false;
+        const bool poorPosture = (verdict == SAMPLE_OK) &&
+                                 (fsm.last_flags.leaning || fsm.last_flags.head_down ||
+                                  fsm.last_flags.stiff);
+        WorkStats_OnSample(&stats, dt, verdict, poorPosture, score, &reminderFired);
+        if (reminderFired) {
+            LOG_INFO(L"Reminder triggered (count today=%u)", stats.reminder_count);
+        }
+        (void)WorkStats_Save(&stats);
+        publishStats();
 
         {
             AcquireSRWLockExclusive(&state->telemetry_lock);
@@ -414,11 +443,11 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
 
         LOG_INFO(L"采样完成：姿态 %ls，疲劳 %.1f%%，置信度 %.2f，采集 %.0f ms，推理 %.0f ms",
-                 AppStateText(currentAppState), score, averageConfidence, captureMs, inferenceMs);
+                 AppStateText(currentAppState), score, pose.avg_confidence, captureMs, inferenceMs);
 
-        LOG_DEBUG(L"Sample: state=%d score=%.1f luma=%.1f conf=%.2f present=%d W=%.3f D=%.3f "
+        LOG_DEBUG(L"Sample: state=%d score=%.1f luma=%.1f conf=%.2f verdict=%d present=%d W=%.3f D=%.3f "
                   L"flags(L=%d H=%d S=%d) stretch=%d capMs=%.0f infMs=%.0f",
-                  (int)fsmState, score, averageLuma, averageConfidence,
+                  (int)fsmState, score, averageLuma, pose.avg_confidence, (int)verdict,
                   pose.present ? 1 : 0, pose.shoulder_width, pose.neck_dy,
                   fsm.last_flags.leaning ? 1 : 0, fsm.last_flags.head_down ? 1 : 0,
                   fsm.last_flags.stiff ? 1 : 0, pose.stretching ? 1 : 0,
@@ -431,6 +460,7 @@ unsigned __stdcall WorkerThread(void* parameter)
     }
 
     saveFatigueState();
+    (void)WorkStats_Save(&stats);
     (void)CloseHandle(timer);
     Inference_Shutdown();
     Camera_ShutdownSubsystem();

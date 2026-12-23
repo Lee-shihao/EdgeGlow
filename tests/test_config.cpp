@@ -27,9 +27,9 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     CHECK_EQ(cfg->sample_interval_sec, 8);
     CHECK_EQ(cfg->log_level, 2);
     CHECK_EQ(cfg->glow_color_rgb, 15412525);
-    CHECK_EQ(cfg->min_width_px, 16);
-    CHECK_EQ(cfg->max_width_px, 40);
-    CHECK_EQ(cfg->max_alpha, 175);
+    CHECK_EQ(cfg->min_width_px, 20);
+    CHECK_EQ(cfg->max_width_px, 48);
+    CHECK_EQ(cfg->max_alpha, 210);
     CHECK_FALSE(cfg->has_baseline);
     CHECK_NEAR(cfg->base_shoulder_width, 0.0f, 1e-6f);
     CHECK_NEAR(cfg->base_neck_dy, 0.0f, 1e-6f);
@@ -41,9 +41,9 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     CHECK_SCONTAINS(bytes, "SampleIntervalSec=8");
     CHECK_SCONTAINS(bytes, "LogLevel=2");
     CHECK_SCONTAINS(bytes, "GlowColorRGB=15412525");
-    CHECK_SCONTAINS(bytes, "MinWidthPx=16");
-    CHECK_SCONTAINS(bytes, "MaxWidthPx=40");
-    CHECK_SCONTAINS(bytes, "MaxAlpha=175");
+    CHECK_SCONTAINS(bytes, "MinWidthPx=20");
+    CHECK_SCONTAINS(bytes, "MaxWidthPx=48");
+    CHECK_SCONTAINS(bytes, "MaxAlpha=210");
     CHECK_SCONTAINS(bytes, "HasBaseline=0");
 
     // Also covers the has_baseline == true branch of Config_WriteAll.

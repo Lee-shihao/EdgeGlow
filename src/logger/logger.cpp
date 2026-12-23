@@ -10,6 +10,11 @@
 namespace {
 
 const size_t kMaxLineLength = 2048;
+// 单日志文件上限，默认 8 MiB，超过后轮转为 .1（最多保留两份，避免磁盘与诊断包无限增长）。
+const LONGLONG kDefaultMaxLogBytes = 8LL * 1024 * 1024;
+const LONGLONG kMinMaxLogBytes = 4096;
+const LONGLONG kHardMaxLogBytes = 64LL * 1024 * 1024;
+LONGLONG g_max_log_bytes = kDefaultMaxLogBytes;
 
 SRWLOCK g_lock = SRWLOCK_INIT;
 HANDLE g_file = INVALID_HANDLE_VALUE;
@@ -77,6 +82,24 @@ bool EnsureLogFileLocked(const SYSTEMTIME* now)
     }
     g_file_day_key = day_key;
     return true;
+}
+
+// 达到单文件上限时轮转：当前文件 -> .1（覆盖旧 .1），随后重新打开新文件。
+void RotateLogFileLocked(const SYSTEMTIME* now)
+{
+    if (g_file != INVALID_HANDLE_VALUE) {
+        CloseFileLocked();
+    }
+    if (g_current_file[0] == L'\0') {
+        return;
+    }
+    wchar_t backup[MAX_PATH] = {};
+    if (swprintf(backup, MAX_PATH, L"%ls.1", g_current_file) < 0) {
+        return;
+    }
+    (void)DeleteFileW(backup);
+    (void)MoveFileExW(g_current_file, backup, MOVEFILE_REPLACE_EXISTING);
+    (void)EnsureLogFileLocked(now);
 }
 
 } // namespace
@@ -231,8 +254,15 @@ void Log_Write(LogLevel level, const wchar_t* fmt, ...)
         const int byte_count = WideCharToMultiByte(CP_UTF8, 0, line, -1,
                                                    utf8, (int)sizeof(utf8), nullptr, nullptr);
         if (byte_count > 1) {
-            DWORD written = 0;
-            (void)WriteFile(g_file, utf8, (DWORD)(byte_count - 1), &written, nullptr);
+            LARGE_INTEGER fileSize = {};
+            if (GetFileSizeEx(g_file, &fileSize) &&
+                fileSize.QuadPart + (byte_count - 1) > g_max_log_bytes) {
+                RotateLogFileLocked(&now);
+            }
+            if (g_file != INVALID_HANDLE_VALUE) {
+                DWORD written = 0;
+                (void)WriteFile(g_file, utf8, (DWORD)(byte_count - 1), &written, nullptr);
+            }
         }
     }
     ReleaseSRWLockExclusive(&g_lock);
@@ -256,6 +286,17 @@ void Log_Win32Error(LogLevel level, const wchar_t* context, unsigned long error_
     if (message != nullptr) {
         LocalFree(message);
     }
+}
+
+bool Log_SetMaxFileBytes(long long limit)
+{
+    if (limit < kMinMaxLogBytes || limit > kHardMaxLogBytes) {
+        return false;
+    }
+    AcquireSRWLockExclusive(&g_lock);
+    g_max_log_bytes = limit;
+    ReleaseSRWLockExclusive(&g_lock);
+    return true;
 }
 
 int Log_GetRecentEntries(LogRecentEntry* out, int max_count)

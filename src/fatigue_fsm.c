@@ -15,6 +15,9 @@ enum {
 };
 
 #define PRESENCE_CONF      0.35f
+#define USABLE_CONF        0.35f
+#define ABSENT_CONF        0.20f   // 远离在位置信度，接近底噪，判定确认无人
+#define BLIND_LUMA         10.0f   // 近全黑时视觉不可信，禁止判离开
 #define STRETCH_CONF       0.50f
 #define DEFAULT_BASE_W     0.20f
 #define DEFAULT_BASE_D     0.12f
@@ -210,18 +213,14 @@ static void RingClear(FatigueFSM* fsm)
     fsm->ring_count = 0;
 }
 
-bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose, float detection_confidence)
+bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose)
 {
-    float confidence;
-
     if (pose == NULL || !pose->present) {
         return false;
     }
 
-    confidence = detection_confidence < pose->avg_confidence
-                     ? detection_confidence
-                     : pose->avg_confidence;
-    if (confidence < 0.35f) {
+    /* 只使用上半身 7 点置信度：与几何特征同源，不受被遮挡的下半身拖累。 */
+    if (pose->avg_confidence < USABLE_CONF) {
         return false;
     }
     if (pose->shoulder_width < 0.06f || pose->shoulder_width > 0.95f) {
@@ -235,6 +234,27 @@ bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose, float detection_confide
         return false;
     }
     return true;
+}
+
+SampleVerdict FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma)
+{
+    if (pose == NULL) {
+        return SAMPLE_UNCERTAIN;
+    }
+
+    /* 确认无人：非近全黑、无可靠人体且上半身响应接近底噪，才允许离开恢复。
+       近全黑时视觉不可信，保守计时不衰减；低置信但仍在位(0.20~0.35)同样不衰减。 */
+    if (avg_luma >= BLIND_LUMA && !pose->present &&
+        pose->avg_confidence < ABSENT_CONF) {
+        return SAMPLE_ABSENT;
+    }
+
+    if (FatigueFSM_IsPoseUsable(pose)) {
+        return SAMPLE_OK;
+    }
+
+    /* 暗光、低置信、几何不可信：一律按基础速率计时，不衰减、不加速。 */
+    return SAMPLE_UNCERTAIN;
 }
 
 bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, FsmState* out_state)

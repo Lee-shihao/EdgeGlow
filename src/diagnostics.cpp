@@ -93,6 +93,12 @@ std::wstring BuildDiagnosticsText(SharedState* state)
             IsMockBuild() ? L"MOCK（模拟关键点，非真实视觉识别）" : L"REAL（ONNX Runtime）");
     AddLine(text, L"当前姿态状态: %ls (%d)\n", AppStateText(app_state), (int)app_state);
     AddLine(text, L"疲劳度: %.1f%%\n", score);
+    AddLine(text, L"当日累计工作: %.1f 分钟  累计休息: %.1f 分钟\n",
+            state->today_work_sec / 60.0f, state->today_rest_sec / 60.0f);
+    AddLine(text, L"当前连续在岗: %.1f 分钟  最长连续在岗: %.1f 分钟\n",
+            state->current_streak_sec / 60.0f, state->longest_streak_sec / 60.0f);
+    AddLine(text, L"当日提醒次数: %u  不良姿态累计: %.1f 分钟\n",
+            state->today_reminders, state->today_poor_sec / 60.0f);
     AddLine(text, L"校准状态: %ls\n", CalibStatusText(calib_status));
     AddLine(text, L"用户暂停: %ls\n", BoolText(Tray_IsUserPaused()));
     AddLine(text, L"系统挂起: %ls\n", BoolText(Tray_IsSystemSuspended()));

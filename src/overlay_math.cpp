@@ -22,7 +22,8 @@ OverlayGlowParams OverlayComputeGlowParams(float score, float breath_phase,
         border = 1;
     }
 
-    int min_alpha = std::max(35, max_alpha / 4);
+    // 呼吸谷值不低于峰值的 1/2 且至少 70，保证整个周期都清晰可见，同时保留明显起伏。
+    int min_alpha = std::max(70, max_alpha / 2);
     if (min_alpha > max_alpha) {
         min_alpha = max_alpha;
     }

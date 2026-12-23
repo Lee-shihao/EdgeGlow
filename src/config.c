@@ -142,13 +142,13 @@ void Config_Init(void)
     s_config.glow_color_rgb = GetPrivateProfileIntW(
         EG_SECTION_OVERLAY, L"GlowColorRGB", 15412525, s_ini_path);
     s_config.min_width_px = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MinWidthPx", 16, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MinWidthPx", 20, s_ini_path),
         1, 200);
     s_config.max_width_px = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxWidthPx", 40, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxWidthPx", 48, s_ini_path),
         1, 400);
     s_config.max_alpha = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxAlpha", 175, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxAlpha", 210, s_ini_path),
         0, 255);
 
     s_config.has_baseline = GetPrivateProfileIntW(

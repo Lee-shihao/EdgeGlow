@@ -789,35 +789,118 @@ TEST_CASE(FatigueFSM_ProductionSchedule_Work50MinRest10Min)
 TEST_CASE(FatigueFSM_IsPoseUsable_GatesNoise)
 {
     PoseDescriptor pose = MakePose();
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(nullptr, 0.9f));
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.34f));
-    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose, 0.35f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(nullptr));
+    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose));
 
     pose = MakePose();
     pose.avg_confidence = 0.34f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
+    pose.avg_confidence = 0.35f;
+    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose));
 
     pose = MakePose();
     pose.shoulder_width = 0.05f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
     pose.shoulder_width = 0.06f;
-    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose));
     pose.shoulder_width = 0.96f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
 
     pose = MakePose();
     pose.neck_dy = -0.61f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
     pose.neck_dy = 0.91f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
 
     pose = MakePose();
     pose.center_x = 1.10f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
 
     pose = MakePose();
     pose.present = false;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose, 0.9f));
+    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
+}
+
+TEST_CASE(FatigueFSM_ClassifySample_SeparatesUncertainFromAbsent)
+{
+    CHECK_EQ((int)FatigueFSM_ClassifySample(nullptr, 80.0f), (int)SAMPLE_UNCERTAIN);
+
+    // 正常光照、清晰在位 → 可用。
+    PoseDescriptor pose = MakePose();
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_OK);
+
+    // P0-1：下半身置信度不参与门控；仅上半身 7 点置信度决定可用性。
+    float kp[EG_KEYPOINT_COUNT][3] = {};
+    MakeDefaultKeypoints(kp);
+    for (int lower = 11; lower < EG_KEYPOINT_COUNT; ++lower) {
+        kp[lower][2] = 0.01f; // 髋/膝/踝被桌面遮挡
+    }
+    PoseDescriptor upper = {};
+    FatigueFSM_ComputePose(kp, &upper);
+    CHECK_TRUE(upper.avg_confidence > 0.35f);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&upper, 80.0f), (int)SAMPLE_OK);
+
+    // P0-2：低置信但非"无响应" → 不确定，绝不衰减。
+    pose = MakePose();
+    pose.present = false;
+    pose.avg_confidence = 0.24f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_UNCERTAIN);
+
+    // 近全黑（luma < 10）→ 视觉不可信，不确定，不判离开。
+    pose.avg_confidence = 0.05f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 8.0f), (int)SAMPLE_UNCERTAIN);
+
+    // 真实离开场景：置信度 0.12~0.16 接近底噪 → 确认无人，允许离开恢复。
+    pose.avg_confidence = 0.14f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_ABSENT);
+    pose.avg_confidence = 0.16f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 30.0f), (int)SAMPLE_ABSENT);
+
+    // 边界：恰好等于 ABSENT_CONF 时不判无人。
+    pose.avg_confidence = 0.20f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_UNCERTAIN);
+}
+
+TEST_CASE(FatigueFSM_AwayDecaysFatigueAtRealConfidence)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
+    FatigueFSM_SetScore(&fsm, 100.0f);
+    FsmState state = FSM_NORMAL_WORK;
+
+    // 复现日志中的离席：置信度 0.12~0.16、present=false、光照正常。
+    PoseDescriptor absent = MakePose();
+    absent.present = false;
+    const float confSequence[] = {0.14f, 0.16f, 0.12f, 0.14f, 0.13f};
+    for (float conf : confSequence) {
+        absent.avg_confidence = conf;
+        CHECK_EQ((int)FatigueFSM_ClassifySample(&absent, 60.0f), (int)SAMPLE_ABSENT);
+        (void)FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    }
+    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+    // 5 帧 × 8s = 40s，其中首帧为确认延迟，其余 32s 按 100/600 衰减。
+    CHECK_TRUE(fsm.fatigue_score < 100.0f);
+    CHECK_NEAR(fsm.fatigue_score, 100.0f - (100.0f / 600.0f) * 32.0f, 0.2f);
+}
+
+TEST_CASE(FatigueFSM_UncertainNeverDecaysFatigue)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
+    FatigueFSM_SetScore(&fsm, 80.0f);
+    FsmState state = FSM_NORMAL_WORK;
+
+    // 模拟 P0-2 场景：人在工位但低置信（present=false, conf=0.24），连续多帧。
+    PoseDescriptor lowConf = MakePose();
+    lowConf.present = false;
+    lowConf.avg_confidence = 0.24f;
+    for (int i = 0; i < 20; ++i) {
+        CHECK_EQ((int)FatigueFSM_ClassifySample(&lowConf, 60.0f), (int)SAMPLE_UNCERTAIN);
+        FatigueFSM_TickLowLight(&fsm, 8.0f, &state);
+    }
+    // 只增不减：按基础速率累加，绝不衰减。
+    CHECK_TRUE(fsm.fatigue_score > 80.0f);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
 }
 
 TEST_CASE(FatigueFSM_ScoreNeverGoesNegative)

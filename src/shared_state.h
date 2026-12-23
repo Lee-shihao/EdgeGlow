@@ -96,6 +96,14 @@ struct SharedState {
     // 供 UI/调试面板读取的最近一次采样快照（受 SRWLOCK 保护）
     SRWLOCK               telemetry_lock = SRWLOCK_INIT;
     Telemetry             telemetry{};
+
+    // 当日工作统计只读快照（受 telemetry_lock 保护）
+    float                 today_work_sec{0.0f};
+    float                 today_rest_sec{0.0f};
+    float                 today_poor_sec{0.0f};
+    float                 current_streak_sec{0.0f};
+    float                 longest_streak_sec{0.0f};
+    uint32_t              today_reminders{0};
 };
 
 inline bool IsMockBuild()

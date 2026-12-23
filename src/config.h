@@ -13,9 +13,9 @@ typedef struct EdgeGlowConfig {
     int   log_level;            // 0 TRACE ~ 4 ERROR，默认 2 INFO
 
     int   glow_color_rgb;       // 0x00RRGGBB，默认 0x00EB2D2D
-    int   min_width_px;         // 初始光晕宽度，默认 16
-    int   max_width_px;         // 最大光晕宽度，默认 40
-    int   max_alpha;            // 呼吸峰值透明度，默认 175
+    int   min_width_px;         // 初始光晕宽度，默认 20
+    int   max_width_px;         // 最大光晕宽度，默认 48
+    int   max_alpha;            // 呼吸峰值透明度，默认 210
 
     bool  has_baseline;
     float base_shoulder_width;

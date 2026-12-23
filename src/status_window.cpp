@@ -24,7 +24,7 @@ const wchar_t* kStatusClass = L"EdgeGlowStatusWindow";
 const UINT kPanelTimerId = 3001;
 const UINT kPanelTimerMs = 250;
 const int kBaseW = 640;
-const int kBaseH = 856;
+const int kBaseH = 940;
 const UINT kPauseToggleCommand = 0xFFFFu;
 
 const int kHitQuickBase = 0;
@@ -88,6 +88,9 @@ struct PanelLayout {
     RectF diagTitle;
     RectF diagRows[4];
     RectF chips[6];
+    RectF statsTitle;
+    RectF statsLine1;
+    RectF statsLine2;
     RectF logTitle;
     RectF logArea;
 };
@@ -439,9 +442,15 @@ void BuildLayout(int width, int height)
                                   chipTop, chipW, chipH);
     }
 
-    g_layout.logTitle = RectF(margin, static_cast<float>(S(710)),
+    g_layout.statsTitle = RectF(margin, static_cast<float>(S(710)),
+                                static_cast<float>(S(220)), static_cast<float>(S(20)));
+    g_layout.statsLine1 = RectF(margin, static_cast<float>(S(734)),
+                                contentW, static_cast<float>(S(20)));
+    g_layout.statsLine2 = RectF(margin, static_cast<float>(S(756)),
+                                contentW, static_cast<float>(S(20)));
+    g_layout.logTitle = RectF(margin, static_cast<float>(S(794)),
                               static_cast<float>(S(220)), static_cast<float>(S(20)));
-    g_layout.logArea = RectF(margin, static_cast<float>(S(736)),
+    g_layout.logArea = RectF(margin, static_cast<float>(S(820)),
                              contentW, static_cast<float>(S(96)));
 
     g_hits.clear();
@@ -710,6 +719,46 @@ void Render(Graphics& g, int width, int height)
                      *g_fonts.chip,
                      hovered ? kColorTextPrimary : kColorTextSecondary,
                      StringAlignmentCenter, StringAlignmentCenter);
+    }
+
+    // Today's work statistics (per-natural-day aggregation)
+    DrawTextRect(g, L"今日概览", g_layout.statsTitle, *g_fonts.section, kColorTextPrimary);
+    if (g_state != nullptr) {
+        AcquireSRWLockShared(&g_state->telemetry_lock);
+        const float workSec = g_state->today_work_sec;
+        const float restSec = g_state->today_rest_sec;
+        const float poorSec = g_state->today_poor_sec;
+        const float streakSec = g_state->current_streak_sec;
+        const float longestSec = g_state->longest_streak_sec;
+        const uint32_t reminders = g_state->today_reminders;
+        ReleaseSRWLockShared(&g_state->telemetry_lock);
+
+        const auto formatDuration = [](float sec, wchar_t* out, size_t cap) {
+            const int total = sec > 0.0f ? static_cast<int>(sec + 0.5f) : 0;
+            const int hours = total / 3600;
+            const int mins = (total % 3600) / 60;
+            if (hours > 0) {
+                (void)swprintf(out, cap, L"%d 小时 %d 分", hours, mins);
+            } else {
+                (void)swprintf(out, cap, L"%d 分", mins);
+            }
+        };
+        wchar_t workText[48], restText[48], streakText[48], longestText[48];
+        formatDuration(workSec, workText, 48);
+        formatDuration(restSec, restText, 48);
+        formatDuration(streakSec, streakText, 48);
+        formatDuration(longestSec, longestText, 48);
+        const int poorPct = workSec > 0.0f
+                                ? static_cast<int>(poorSec / workSec * 100.0f + 0.5f)
+                                : 0;
+
+        wchar_t line1[160], line2[160];
+        (void)swprintf(line1, 160, L"累计工作 %ls · 当前连续 %ls · 最长连续 %ls",
+                       workText, streakText, longestText);
+        (void)swprintf(line2, 160, L"休息 %ls · 提醒 %u 次 · 不良姿态 %d%%",
+                       restText, reminders, poorPct);
+        DrawTextRect(g, line1, g_layout.statsLine1, *g_fonts.small, kColorTextSecondary);
+        DrawTextRect(g, line2, g_layout.statsLine2, *g_fonts.small, kColorTextSecondary);
     }
 
     // Recent logs

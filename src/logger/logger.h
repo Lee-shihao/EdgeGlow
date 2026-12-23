@@ -45,6 +45,9 @@ void Log_Win32Error(LogLevel level, const wchar_t* context, unsigned long error_
 // 返回最近 max_count 条日志（按时间从旧到新），最多 EG_LOG_RECENT_CAPACITY 条。
 int Log_GetRecentEntries(LogRecentEntry* out, int max_count);
 
+// 设置单日志文件上限（字节），范围 [4096, 64 MiB]；返回是否接受。
+bool Log_SetMaxFileBytes(long long limit);
+
 #define LOG_TRACE(...) Log_Write(LOG_LEVEL_TRACE, __VA_ARGS__)
 #define LOG_DEBUG(...) Log_Write(LOG_LEVEL_DEBUG, __VA_ARGS__)
 #define LOG_INFO(...)  Log_Write(LOG_LEVEL_INFO, __VA_ARGS__)

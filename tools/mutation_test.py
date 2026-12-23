@@ -55,8 +55,8 @@ CURATED = {
         ("1, 300", "2, 300", "sample interval lower clamp 1 -> 2"),
         ("\"SampleIntervalSec\", 8, s_ini_path", "\"SampleIntervalSec\", 9, s_ini_path",
          "default sample interval 8 -> 9"),
-        ("\"MaxAlpha\", 175, s_ini_path", "\"MaxAlpha\", 170, s_ini_path",
-         "default max alpha 175 -> 170"),
+        ("\"MaxAlpha\", 210, s_ini_path", "\"MaxAlpha\", 205, s_ini_path",
+         "default max alpha 210 -> 205"),
     ],
 }
 
@@ -65,9 +65,9 @@ CURATED = {
 # produced by representable float inputs. Reported separately and excluded from
 # the equivalent-excluded mutation score; raw score is printed as well.
 EQUIVALENT_MUTANTS = {
-    ("src/fatigue_fsm.c", 32, "operator '>' -> '>='"): "value == 0 returns 0 in both branches",
-    ("src/fatigue_fsm.c", 157, "operator '<' -> '<='"): "variance == 0 resets to 0 in both branches",
-    ("src/fatigue_fsm.c", 243, "operator '>' -> '>='"): "shoulder_width == 1e-4 with base_w > 1e-4 makes ratio >= threshold, so head_down cannot flip",
+    ("src/fatigue_fsm.c", 35, "operator '>' -> '>='"): "value == 0 returns 0 in both branches",
+    ("src/fatigue_fsm.c", 172, "operator '<' -> '<='"): "variance == 0 resets to 0 in both branches",
+    ("src/fatigue_fsm.c", 301, "operator '>' -> '>='"): "shoulder_width == 1e-4 with base_w > 1e-4 makes ratio >= threshold, so head_down cannot flip",
     ("src/video_convert.cpp", 11, "operator '<' -> '<='"): "value == 0 clamps to 0 in both branches",
     ("src/video_convert.cpp", 14, "operator '<' -> '<='"): "value == 255 clamps to 255 in both branches",
     ("src/video_convert.cpp", 43, "operator '>=' -> '>'"): "stride == 0 yields abs_stride 0 in both branches",
@@ -91,11 +91,11 @@ EQUIVALENT_MUTANTS = {
     ("src/config.c", 167, "operator '<' -> '<='"): "equal max/min widths assign the same value",
 }
 
-# Two mutants on the same line/operator exist for fatigue_fsm.c:243; only the
+# Two mutants on the same line/operator exist for fatigue_fsm.c:301; only the
 # shoulder-width guard is equivalent. The base_w guard boundary is killable and
 # must stay evaluated.
 EQUIVALENT_EXCEPTIONS = {
-    ("src/fatigue_fsm.c", 243, "operator '>' -> '>='"):
+    ("src/fatigue_fsm.c", 301, "operator '>' -> '>='"):
         lambda new_line: "base_w > 1.0e-4f" in new_line,
 }
 
