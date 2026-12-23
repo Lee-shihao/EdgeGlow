@@ -29,11 +29,36 @@ using namespace Gdiplus;
 namespace {
 
 const wchar_t* kWindowClass = L"EdgeGlowMainWindow";
+const wchar_t* kInstanceMutexName = L"Local\\EdgeGlow.SingleInstance";
 const UINT kStatusMessage = WM_APP + 2;
 const UINT_PTR kAnimationTimer = 2001;
 const double kPi = 3.14159265358979323846;
 const DWORD kWorkerExitTimeoutMs = 5000;
 const ULONGLONG kFullscreenLogIntervalMs = 5000;
+
+struct InstanceMutexGuard {
+    HANDLE handle = nullptr;
+    ~InstanceMutexGuard()
+    {
+        if (handle != nullptr) {
+            (void)CloseHandle(handle);
+        }
+    }
+};
+
+bool ActivateExistingInstance()
+{
+    HWND existing = FindWindowW(kWindowClass, nullptr);
+    if (existing == nullptr) {
+        return false;
+    }
+    DWORD pid = 0;
+    (void)GetWindowThreadProcessId(existing, &pid);
+    if (pid != 0) {
+        (void)AllowSetForegroundWindow(pid);
+    }
+    return PostMessageW(existing, EG_SHOW_PANEL_MESSAGE, 0, 0) != FALSE;
+}
 
 SharedState g_state;
 HWND g_hwnd = nullptr;
@@ -588,6 +613,33 @@ int EdgeGlowMain(HINSTANCE hInstance)
     }
 
     Log_Init();
+
+    // 同一 Windows 会话（同一用户桌面）只允许一个实例：摄像头、托盘与 Overlay 都是会话级资源。
+    InstanceMutexGuard instanceMutex;
+    instanceMutex.handle = CreateMutexW(nullptr, TRUE, kInstanceMutexName);
+    const DWORD mutexError = GetLastError();
+    if (instanceMutex.handle == nullptr) {
+        Log_Win32Error(LOG_LEVEL_WARN, L"Single-instance mutex creation failed", mutexError);
+    } else if (mutexError == ERROR_ALREADY_EXISTS) {
+        (void)CloseHandle(instanceMutex.handle);
+        instanceMutex.handle = nullptr;
+        if (autostartLaunch) {
+            LOG_INFO(L"Another EdgeGlow instance is running; autostart launch exits quietly");
+        } else {
+            const bool activated = ActivateExistingInstance();
+            LOG_WARN(L"Another EdgeGlow instance is running; existing panel activated=%d",
+                     activated ? 1 : 0);
+            const wchar_t* message =
+                activated
+                    ? L"EdgeGlow 已在运行，已为你打开现有实例的状态面板。"
+                    : L"EdgeGlow 已在运行，请稍候查看系统托盘图标。";
+            (void)MessageBoxW(nullptr, message, L"EdgeGlow",
+                              MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        }
+        Log_Shutdown();
+        return 0;
+    }
+
     Config_Init();
     Log_SetLevel(static_cast<LogLevel>(Config_Get()->log_level));
     LOG_INFO(L"EdgeGlow V%ls starting (build=%ls, launch=%ls)",

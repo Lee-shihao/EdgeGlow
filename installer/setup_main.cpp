@@ -285,43 +285,147 @@ bool ParsePayload(const uint8_t* data, size_t size, std::vector<PayloadEntry>& o
     return true;
 }
 
-bool LoadEmbeddedPayload(std::vector<PayloadEntry>& out)
+bool GetEmbeddedPayloadView(const uint8_t*& data, size_t& size)
 {
     HMODULE module = GetModuleHandleW(nullptr);
     HRSRC resource = FindResourceW(module, MAKEINTRESOURCEW(IDR_PAYLOAD), RT_RCDATA);
     if (resource == nullptr) {
         return false;
     }
-    const DWORD size = SizeofResource(module, resource);
+    size = SizeofResource(module, resource);
     HGLOBAL handle = LoadResource(module, resource);
     if (size == 0 || handle == nullptr) {
         return false;
     }
     const void* ptr = LockResource(handle);
-    return ptr != nullptr && ParsePayload(static_cast<const uint8_t*>(ptr), size, out);
+    if (ptr == nullptr) {
+        return false;
+    }
+    data = static_cast<const uint8_t*>(ptr);
+    return true;
+}
+
+bool LoadEmbeddedPayload(std::vector<PayloadEntry>& out)
+{
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    return GetEmbeddedPayloadView(data, size) && ParsePayload(data, size, out);
+}
+
+bool IsTransientFileError(DWORD error)
+{
+    return error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED ||
+           error == ERROR_LOCK_VIOLATION;
 }
 
 bool WriteFileAtomic(const std::wstring& path, const uint8_t* data, size_t size)
 {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
-                              CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    size_t writtenTotal = 0;
-    bool ok = true;
-    while (writtenTotal < size) {
-        DWORD written = 0;
-        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - writtenTotal, 1024 * 1024));
-        if (!WriteFile(file, data + writtenTotal, chunk, &written, nullptr) || written == 0) {
-            ok = false;
-            break;
+    const std::wstring tempPath = path + L".tmp";
+    for (int attempt = 0; attempt < 30; ++attempt) {
+        HANDLE file = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr,
+                                  CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            const DWORD error = GetLastError();
+            if (IsTransientFileError(error) && attempt < 29) {
+                Sleep(100);
+                continue;
+            }
+            return false;
         }
-        writtenTotal += written;
+        size_t writtenTotal = 0;
+        bool writeOk = true;
+        while (writtenTotal < size) {
+            DWORD written = 0;
+            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(size - writtenTotal, 1024 * 1024));
+            if (!WriteFile(file, data + writtenTotal, chunk, &written, nullptr) || written == 0) {
+                writeOk = false;
+                break;
+            }
+            writtenTotal += written;
+        }
+        CloseHandle(file);
+        if (!writeOk) {
+            DeleteFileW(tempPath.c_str());
+            return false;
+        }
+        if (MoveFileExW(tempPath.c_str(), path.c_str(),
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        const DWORD moveError = GetLastError();
+        DeleteFileW(tempPath.c_str());
+        if (!IsTransientFileError(moveError) || attempt >= 29) {
+            return false;
+        }
+        Sleep(100);
     }
-    CloseHandle(file);
-    return ok;
+    return false;
 }
+
+std::string ReadMarkerText(const std::wstring& path)
+{
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return std::string();
+    }
+    char buffer[160] = {};
+    DWORD read = 0;
+    const BOOL ok = ReadFile(file, buffer, sizeof(buffer) - 1, &read, nullptr);
+    CloseHandle(file);
+    if (!ok) {
+        return std::string();
+    }
+    std::string text(buffer, buffer + read);
+    while (!text.empty() &&
+           (text.back() == '\0' || text.back() == '\r' || text.back() == '\n')) {
+        text.pop_back();
+    }
+    return text;
+}
+
+std::string BuildPortableMarker(const uint8_t* payload, size_t payloadSize)
+{
+    uint64_t hash = 1469598103934665603ULL;
+    for (size_t i = 0; i < payloadSize; ++i) {
+        hash ^= payload[i];
+        hash *= 1099511628211ULL;
+    }
+    std::string marker;
+    for (const wchar_t* p = EDGEGLOW_VERSION_TEXT; p != nullptr && *p != L'\0'; ++p) {
+        marker.push_back(static_cast<char>(*p));
+    }
+    char suffix[48] = {};
+    std::snprintf(suffix, sizeof(suffix), "|%016llX|%zu",
+                  static_cast<unsigned long long>(hash), payloadSize);
+    marker += suffix;
+    return marker;
+}
+
+struct NamedMutex {
+    HANDLE handle = nullptr;
+    bool owned = false;
+
+    NamedMutex(const wchar_t* name, DWORD timeoutMs)
+    {
+        handle = CreateMutexW(nullptr, FALSE, name);
+        if (handle != nullptr) {
+            const DWORD result = WaitForSingleObject(handle, timeoutMs);
+            owned = (result == WAIT_OBJECT_0 || result == WAIT_ABANDONED);
+        }
+    }
+
+    ~NamedMutex()
+    {
+        if (handle != nullptr) {
+            if (owned) {
+                ReleaseMutex(handle);
+            }
+            CloseHandle(handle);
+        }
+    }
+};
 
 bool ExtractPayload(const std::vector<PayloadEntry>& entries, const std::wstring& installDir,
                     size_t& outBytes, std::wstring& error)
@@ -345,6 +449,16 @@ bool ExtractPayload(const std::vector<PayloadEntry>& entries, const std::wstring
 
 // ---------------- Running process control ----------------
 
+BOOL CALLBACK PostCloseToProcessWindows(HWND hwnd, LPARAM lParam)
+{
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == static_cast<DWORD>(lParam)) {
+        (void)PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+    return TRUE;
+}
+
 void StopRunningApp(const std::wstring& targetExe)
 {
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -358,7 +472,8 @@ void StopRunningApp(const std::wstring& targetExe)
             if (_wcsicmp(entry.szExeFile, kExeName) != 0) {
                 continue;
             }
-            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+            HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE |
+                                          SYNCHRONIZE,
                                       FALSE, entry.th32ProcessID);
             if (proc == nullptr) {
                 continue;
@@ -367,8 +482,13 @@ void StopRunningApp(const std::wstring& targetExe)
             DWORD len = MAX_PATH;
             const BOOL queried = QueryFullProcessImageNameW(proc, 0, path, &len);
             if (queried && _wcsicmp(std::wstring(path, len).c_str(), targetExe.c_str()) == 0) {
-                TerminateProcess(proc, 0);
-                WaitForSingleObject(proc, 3000);
+                // 先请求优雅退出（保存疲劳状态并清理资源），超时后再强制终止。
+                EnumWindows(PostCloseToProcessWindows,
+                            static_cast<LPARAM>(entry.th32ProcessID));
+                if (WaitForSingleObject(proc, 8000) == WAIT_TIMEOUT) {
+                    TerminateProcess(proc, 0);
+                    WaitForSingleObject(proc, 3000);
+                }
             }
             CloseHandle(proc);
         } while (Process32NextW(snapshot, &entry));
@@ -647,8 +767,16 @@ bool Uninstall(std::wstring& message)
 
 bool RunPortable(std::wstring& message)
 {
-    std::vector<PayloadEntry> entries;
-    if (!LoadEmbeddedPayload(entries) || entries.empty()) {
+    // 串行化便携启动器，避免连续双击时两个启动器同时解压造成文件冲突。
+    NamedMutex launcher(L"Local\\EdgeGlow.PortableLauncher", 15000);
+    if (!launcher.owned) {
+        message = L"便携版正在初始化，请稍后重试。";
+        return false;
+    }
+
+    const uint8_t* payloadData = nullptr;
+    size_t payloadSize = 0;
+    if (!GetEmbeddedPayloadView(payloadData, payloadSize)) {
         message = L"便携包内嵌文件损坏，无法运行。";
         return false;
     }
@@ -659,20 +787,16 @@ bool RunPortable(std::wstring& message)
     }
     const std::wstring marker = JoinPath(dir, L"portable.version");
     const std::wstring targetExe = JoinPath(dir, kExeName);
-    HANDLE markerFile = CreateFileW(marker.c_str(), GENERIC_READ, 0, nullptr,
-                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    std::wstring markerVersion;
-    if (markerFile != INVALID_HANDLE_VALUE) {
-        char buf[64] = {};
-        DWORD read = 0;
-        if (ReadFile(markerFile, buf, sizeof(buf) - 1, &read, nullptr)) {
-            markerVersion.assign(buf, buf + read);
-        }
-        CloseHandle(markerFile);
-    }
-    const bool upToDate = markerVersion == EDGEGLOW_VERSION_TEXT &&
-                          GetFileAttributesW(targetExe.c_str()) != INVALID_FILE_ATTRIBUTES;
+    const std::string expectedMarker = BuildPortableMarker(payloadData, payloadSize);
+    const bool upToDate =
+        ReadMarkerText(marker) == expectedMarker &&
+        GetFileAttributesW(targetExe.c_str()) != INVALID_FILE_ATTRIBUTES;
     if (!upToDate) {
+        std::vector<PayloadEntry> entries;
+        if (!ParsePayload(payloadData, payloadSize, entries) || entries.empty()) {
+            message = L"便携包内嵌文件损坏，无法运行。";
+            return false;
+        }
         StopRunningApp(targetExe);
         size_t bytes = 0;
         std::wstring error;
@@ -680,9 +804,12 @@ bool RunPortable(std::wstring& message)
             message = error;
             return false;
         }
-        (void)WriteFileAtomic(marker,
-                              reinterpret_cast<const uint8_t*>(EDGEGLOW_VERSION_TEXT),
-                              sizeof(EDGEGLOW_VERSION_TEXT) - 1);
+        if (!WriteFileAtomic(marker,
+                             reinterpret_cast<const uint8_t*>(expectedMarker.data()),
+                             expectedMarker.size())) {
+            message = L"无法写入便携版版本标记。";
+            return false;
+        }
     }
     ShellExecuteW(nullptr, L"open", targetExe.c_str(), L"--portable",
                   dir.c_str(), SW_SHOWNORMAL);

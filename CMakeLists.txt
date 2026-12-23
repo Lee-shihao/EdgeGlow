@@ -44,6 +44,10 @@ set_target_properties(EdgeGlow PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# 确保图标/版本头文件变化时重新编译资源，避免发布包沿用旧图标。
+set_source_files_properties(src/resource.rc PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/assets/edgeglow.ico;${CMAKE_CURRENT_SOURCE_DIR}/src/version.h")
+
 target_include_directories(EdgeGlow PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party"

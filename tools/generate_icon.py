@@ -16,13 +16,10 @@ SVG_PATH = os.path.join(ROOT, "assets", "edgeglow.svg")
 ICO_PATH = os.path.join(ROOT, "assets", "edgeglow.ico")
 SIZES = (16, 24, 32, 48, 256)
 
-BG_STOPS = ((0.0, (34, 37, 44)), (1.0, (17, 19, 23)))
-BORDER_STOPS = ((0.0, (255, 94, 94)), (0.5, (235, 45, 45)), (1.0, (184, 29, 29)))
-FOREGROUND = (243, 244, 246)
-AMBIENT_COLOR = (235, 45, 45)
-AMBIENT_RADIUS = 0.65 * 212.0
+BG_STOPS = ((0.0, (255, 107, 94)), (0.5, (235, 45, 45)), (1.0, (183, 28, 28)))
+FOREGROUND = (248, 250, 252)
 
-BEZIER = ((80.0, 168.0), (80.0, 138.0), (176.0, 138.0), (176.0, 168.0))
+BEZIER = ((58.0, 196.0), (58.0, 148.0), (198.0, 148.0), (198.0, 196.0))
 BEZIER_SEGMENTS = 64
 
 
@@ -82,32 +79,24 @@ def render_layer(size, supersample):
             # r/g/b are kept premultiplied; a is the coverage.
             r = g = b = a = 0.0
 
-            if rounded_rect_sdf(x, y, 128.0, 128.0, 112.0, 52.0) <= 0.0:
-                cr, cg, cb = sample_gradient(BG_STOPS, ((x - 16.0) + (y - 16.0)) / 448.0)
-                r, g, b, a = cr, cg, cb, 1.0
+            # 全出血红色渐变圆角底板：占满托盘槽位，同时保持品牌红。
+            if rounded_rect_sdf(x, y, 128.0, 128.0, 128.0, 56.0) <= 0.0:
+                cr, cg, cb = sample_gradient(BG_STOPS, (x + y) / 512.0)
+                # 左上柔和高光，避免纯色扁平感。
+                sheen = clamp01(1.0 - math.hypot(x - 84.0, y - 70.0) / 170.0)
+                alpha = 0.16 * sheen
+                r = 255.0 * alpha + cr * (1.0 - alpha)
+                g = 255.0 * alpha + cg * (1.0 - alpha)
+                b = 255.0 * alpha + cb * (1.0 - alpha)
+                a = 1.0
 
-            if rounded_rect_sdf(x, y, 128.0, 128.0, 106.0, 46.0) <= 0.0:
-                distance = math.hypot(x - 128.0, y - 128.0) / AMBIENT_RADIUS
-                alpha = 0.32 * clamp01((distance - 0.65) / 0.35)
-                if alpha > 0.0:
-                    cr, cg, cb = AMBIENT_COLOR
-                    r = cr * alpha + r * (1.0 - alpha)
-                    g = cg * alpha + g * (1.0 - alpha)
-                    b = cb * alpha + b * (1.0 - alpha)
-                    a = alpha + a * (1.0 - alpha)
-
-            distance = rounded_rect_sdf(x, y, 128.0, 128.0, 104.0, 44.0)
-            if -14.0 <= distance <= 0.0:
-                cr, cg, cb = sample_gradient(BORDER_STOPS, ((x - 24.0) + (y - 24.0)) / 416.0)
-                r, g, b, a = cr, cg, cb, 1.0
-
-            if (x - 128.0) ** 2 + (y - 100.0) ** 2 <= 22.0 ** 2:
+            if (x - 128.0) ** 2 + (y - 92.0) ** 2 <= 30.0 ** 2:
                 cr, cg, cb = FOREGROUND
                 r, g, b, a = cr, cg, cb, 1.0
 
-            if 71.0 <= x <= 185.0 and 129.0 <= y <= 177.0:
+            if 40.0 <= x <= 216.0 and 130.0 <= y <= 212.0:
                 for (ax, ay), (bx, by) in SEGMENTS:
-                    if point_segment_distance_squared(x, y, ax, ay, bx, by) <= 81.0:
+                    if point_segment_distance_squared(x, y, ax, ay, bx, by) <= 13.0 ** 2:
                         cr, cg, cb = FOREGROUND
                         r, g, b, a = cr, cg, cb, 1.0
                         break

@@ -32,6 +32,8 @@ const wchar_t* kRunValue = L"EdgeGlow";
 
 NOTIFYICONDATAW g_nid = {};
 bool g_iconAdded = false;
+HICON g_trayIcon = nullptr;
+bool g_trayIconOwned = false;
 SharedState* g_state = nullptr;
 wchar_t g_statusText[128] = L"EdgeGlow 运行中";
 float g_lastScore = 0.0f;
@@ -398,7 +400,23 @@ void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state)
     g_nid.uID = kTrayIconId;
     g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_nid.uCallbackMessage = EG_TRAY_MESSAGE;
-    g_nid.hIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
+    // 托盘图标按系统小图标尺寸加载（随 DPI 缩放），避免 32x32 图标被外壳压缩后发虚。
+    int smallCx = GetSystemMetrics(SM_CXSMICON);
+    int smallCy = GetSystemMetrics(SM_CYSMICON);
+    if (smallCx <= 0) {
+        smallCx = 16;
+    }
+    if (smallCy <= 0) {
+        smallCy = 16;
+    }
+    g_trayIcon = reinterpret_cast<HICON>(
+        LoadImageW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON,
+                   smallCx, smallCy, LR_DEFAULTCOLOR));
+    g_trayIconOwned = (g_trayIcon != nullptr);
+    if (g_trayIcon == nullptr) {
+        g_trayIcon = LoadIconW(hInst, MAKEINTRESOURCEW(IDI_APP_ICON));
+    }
+    g_nid.hIcon = g_trayIcon;
     (void)swprintf(g_nid.szTip, 128, L"%ls", g_statusText);
 
     SetLastError(0);
@@ -420,6 +438,13 @@ void Tray_Shutdown(HWND hwnd)
     if (g_iconAdded) {
         (void)Shell_NotifyIconW(NIM_DELETE, &g_nid);
         g_iconAdded = false;
+    }
+    if (g_trayIcon != nullptr) {
+        if (g_trayIconOwned) {
+            (void)DestroyIcon(g_trayIcon);
+        }
+        g_trayIcon = nullptr;
+        g_trayIconOwned = false;
     }
     g_state = nullptr;
     LOG_INFO(L"Tray shutdown");
