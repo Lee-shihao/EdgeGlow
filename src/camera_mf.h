@@ -24,7 +24,7 @@ struct CaptureTransform {
 bool Camera_InitSubsystem();
 void Camera_ShutdownSubsystem();
 
-// 脉冲式抓拍一帧：打开设备 -> 跳过前3帧 -> 捕获第4帧 -> 等比例缩放并居中填充到 192x192 RGB24 ->
+// 脉冲式抓拍一帧：打开设备 -> 自适应预热至 AE/AWB 收敛 -> 面积平均缩放并居中填充到 192x192 RGB24 ->
 // 立即关闭设备并擦除原始内存。
 // out_rgb192 必须是指向至少 192 * 192 * 3 字节的静态缓冲区。
 CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,

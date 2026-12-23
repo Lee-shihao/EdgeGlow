@@ -1,5 +1,6 @@
 #include "camera_mf.h"
 
+#include "camera_warmup.h"
 #include "logger/logger.h"
 #include "video_convert.h"
 
@@ -32,6 +33,16 @@ void SafeRelease(T** ppT) {
         *ppT = nullptr;
     }
 }
+
+// 隐私安全：任何退出路径（含 goto cleanup）都擦除原始帧缓冲。
+struct SecureFrameBuffer {
+    std::vector<uint8_t> data;
+    ~SecureFrameBuffer() {
+        if (!data.empty()) {
+            SecureZeroMemory(data.data(), data.size());
+        }
+    }
+};
 
 } // namespace
 
@@ -254,12 +265,26 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
         }
     }
 
-    // 4. 跳过前 3 帧冷启动黑帧，读取第 4 帧有效图像
+    // 4. 自适应预热：等待 AE/AWB 收敛，避免固定跳帧抓到未收敛的暗/过曝帧。
+    {
     stage = L"read frames";
-    for (int frameIdx = 0; frameIdx < 4; ) {
+    const DWORD warmupStart = GetTickCount64();
+    int frameIdx = 0;
+    int stableStreak = 0;
+    bool hasSignature = false;
+    bool converged = false;
+    CameraWarmup::FrameSignature prevSig = {};
+    SecureFrameBuffer frameBuffer;
+    std::vector<uint8_t>& topDownRgb = frameBuffer.data;
+
+    for (; frameIdx < CameraWarmup::kMaxFrames; ) {
+        if (GetTickCount64() - warmupStart > CameraWarmup::kMaxMs) {
+            break;
+        }
         DWORD streamIndex = 0, flags = 0;
         LONGLONG llTimeStamp = 0;
         SafeRelease(&pSample);
+        SafeRelease(&pBuffer);
 
         hr = pReader->ReadSample(
             (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,
@@ -286,74 +311,103 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
             Sleep(15);
             continue;
         }
-        ++frameIdx;
-    }
 
-    // 5. 提取第 4 帧内存并转换为 RGB24
-    stage = L"extract buffer";
-    hr = pSample->ConvertToContiguousBuffer(&pBuffer);
-    if (SUCCEEDED(hr) && pBuffer) {
+        hr = pSample->ConvertToContiguousBuffer(&pBuffer);
+        if (FAILED(hr) || !pBuffer) {
+            last_hr = FAILED(hr) ? hr : E_FAIL;
+            result = CaptureStatus::CAPTURE_FAILED;
+            goto cleanup;
+        }
         BYTE* pRawData = nullptr;
         DWORD maxLen = 0, curLen = 0;
-        if (SUCCEEDED(pBuffer->Lock(&pRawData, &maxLen, &curLen)) && pRawData) {
-            std::vector<uint8_t> topDownRgb;
-            if (!ConvertVideoFrameToRgb24(pRawData, width, height,
-                                          static_cast<int32_t>(defaultStride), format, topDownRgb)) {
-                (void)pBuffer->Unlock();
-                last_hr = E_FAIL;
-                goto cleanup;
-            }
-
-            // 等比例缩放并居中填充到 192x192，避免直接拉伸破坏宽高比
-            const double scale = 192.0 / static_cast<double>(std::max(width, height));
-            content_w = std::clamp(static_cast<int>(std::lround(static_cast<double>(width) * scale)), 1, 192);
-            content_h = std::clamp(static_cast<int>(std::lround(static_cast<double>(height) * scale)), 1, 192);
-            content_x = (192 - content_w) / 2;
-            content_y = (192 - content_h) / 2;
-
-            memset(out_rgb192, 0, 192 * 192 * 3);
-            uint8_t* dst = out_rgb192 + static_cast<size_t>(content_y) * 192 * 3 +
-                           static_cast<size_t>(content_x) * 3;
-            stbir_resize_uint8_linear(
-                topDownRgb.data(), (int)width, (int)height, 0,
-                dst, content_w, content_h, 192 * 3,
-                STBIR_RGB);
-
-            if (out_transform) {
-                out_transform->src_width = (int)width;
-                out_transform->src_height = (int)height;
-                out_transform->content_x = content_x;
-                out_transform->content_y = content_y;
-                out_transform->content_width = content_w;
-                out_transform->content_height = content_h;
-            }
-
-            // 仅在有效图像区域内计算平均亮度，避免黑边拉低亮度
-            if (out_avg_luma) {
-                double lumaSum = 0.0;
-                const size_t pixelCount = static_cast<size_t>(content_w) * static_cast<size_t>(content_h);
-                for (int y = 0; y < content_h; ++y) {
-                    const uint8_t* row = dst + static_cast<size_t>(y) * 192 * 3;
-                    for (int x = 0; x < content_w; ++x) {
-                        const int idx = x * 3;
-                        lumaSum += 0.299 * row[idx] + 0.587 * row[idx + 1] + 0.114 * row[idx + 2];
-                    }
-                }
-                *out_avg_luma = pixelCount > 0
-                                    ? (float)(lumaSum / static_cast<double>(pixelCount))
-                                    : 0.0f;
-            }
-
-            // 隐私安全：彻底清零内存缓冲区
-            SecureZeroMemory(topDownRgb.data(), topDownRgb.size());
-            (void)pBuffer->Unlock();
-            result = CaptureStatus::SUCCESS;
-        } else {
-            last_hr = hr;
+        hr = pBuffer->Lock(&pRawData, &maxLen, &curLen);
+        if (FAILED(hr) || !pRawData) {
+            last_hr = FAILED(hr) ? hr : E_FAIL;
+            result = CaptureStatus::CAPTURE_FAILED;
+            goto cleanup;
         }
-    } else {
-        last_hr = hr;
+        const bool converted = ConvertVideoFrameToRgb24(
+            pRawData, width, height, static_cast<int32_t>(defaultStride), format, topDownRgb);
+        (void)pBuffer->Unlock();
+        SafeRelease(&pBuffer);
+        SafeRelease(&pSample);
+        if (!converted) {
+            last_hr = E_FAIL;
+            result = CaptureStatus::CAPTURE_FAILED;
+            goto cleanup;
+        }
+        ++frameIdx;
+
+        const CameraWarmup::FrameSignature sig =
+            CameraWarmup::ComputeSignature(topDownRgb.data(), (int)width, (int)height);
+        if (CameraWarmup::ShouldConverge(hasSignature, prevSig, sig, frameIdx, stableStreak)) {
+            converged = true;
+            break;
+        }
+        stableStreak = (hasSignature && CameraWarmup::IsStable(prevSig, sig))
+                           ? stableStreak + 1 : 0;
+        prevSig = sig;
+        hasSignature = true;
     }
+    if (frameIdx == 0) {
+        last_hr = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+        result = CaptureStatus::CAPTURE_FAILED;
+        goto cleanup;
+    }
+
+    // 5. 面积平均缩放并居中填充到 192x192，消除高倍缩小时的混叠
+    stage = L"resize";
+    {
+        const double scale = 192.0 / static_cast<double>(std::max(width, height));
+        content_w = std::clamp(static_cast<int>(std::lround(static_cast<double>(width) * scale)), 1, 192);
+        content_h = std::clamp(static_cast<int>(std::lround(static_cast<double>(height) * scale)), 1, 192);
+        content_x = (192 - content_w) / 2;
+        content_y = (192 - content_h) / 2;
+
+        memset(out_rgb192, 0, 192 * 192 * 3);
+        uint8_t* dst = out_rgb192 + static_cast<size_t>(content_y) * 192 * 3 +
+                       static_cast<size_t>(content_x) * 3;
+        const int resized = stbir_resize_uint8_area(
+            topDownRgb.data(), (int)width, (int)height, 0,
+            dst, content_w, content_h, 192 * 3,
+            STBIR_RGB);
+
+        if (out_transform) {
+            out_transform->src_width = (int)width;
+            out_transform->src_height = (int)height;
+            out_transform->content_x = content_x;
+            out_transform->content_y = content_y;
+            out_transform->content_width = content_w;
+            out_transform->content_height = content_h;
+        }
+
+        // 仅在有效图像区域内计算平均亮度，避免黑边拉低亮度
+        if (out_avg_luma) {
+            double lumaSum = 0.0;
+            const size_t pixelCount = static_cast<size_t>(content_w) * static_cast<size_t>(content_h);
+            for (int y = 0; y < content_h; ++y) {
+                const uint8_t* row = dst + static_cast<size_t>(y) * 192 * 3;
+                for (int x = 0; x < content_w; ++x) {
+                    const int idx = x * 3;
+                    lumaSum += 0.299 * row[idx] + 0.587 * row[idx + 1] + 0.114 * row[idx + 2];
+                }
+            }
+            *out_avg_luma = pixelCount > 0
+                                ? (float)(lumaSum / static_cast<double>(pixelCount))
+                                : 0.0f;
+        }
+
+        if (resized == 0) {
+            last_hr = E_FAIL;
+            result = CaptureStatus::CAPTURE_FAILED;
+        } else {
+            LOG_DEBUG(L"Camera warmup: frames=%d converged=%d luma=%.1f",
+                      frameIdx, converged ? 1 : 0,
+                      out_avg_luma != NULL ? *out_avg_luma : -1.0f);
+            result = CaptureStatus::SUCCESS;
+        }
+    }
+    } // end warmup/resize scope
 
 cleanup:
     SafeRelease(&pBuffer);

@@ -20,7 +20,7 @@
 |  |    └─ 检查暂停/锁屏/全屏/会议占用标志   |      | 2. 系统托盘 (Shell_NotifyIcon)|  |
 |  | 2. 采集器 (Media Foundation)           |      |    └─ 校准/暂停/配置/退出菜单  |  |
 |  |    └─ 按需打开 -> 抓1帧 -> 立即释放    |      | 3. 系统事件监听               |  |
-|  | 3. 预处理器 (RGB24 + 双线性缩放)       |      |    ├─ WM_WTSSESSION_CHANGE   |  |
+|  | 3. 预处理器 (RGB24 + 面积平均缩放)     |      |    ├─ WM_WTSSESSION_CHANGE   |  |
 |  |    └─ 复用静态内存池 (192x192x3)      |      |    ├─ WM_POWERBROADCAST      |  |
 |  | 4. 推理引擎 (ONNX Runtime C API)      |      |    └─ WM_DISPLAYCHANGE       |  |
 |  |    └─ 输出 17 关键点 [y, x, score]     |      | 4. 多屏透明光晕渲染器         |  |
@@ -127,7 +127,8 @@ struct SharedState {
 
 1. **格式转换与静态缓冲缩放**：
    * 创建 `IMFSourceReader` 时，通过 `IMFMediaType` 请求输出 `MFVideoFormat_RGB24`（Media Foundation 底层会自动利用硬件/SIMD 完成 YUY2/NV12 到 RGB24 的色彩空间转换）。
-   * 使用单头文件库 `stb_image_resize2.h` 将 RGB24 图像双线性缩放至模型输入尺寸 `192 x 192 x 3`，存入静态对齐缓冲区 `alignas(32) uint8_t input_tensor[192 * 192 * 3]`，全程零动态 `malloc/new`。
+   * 冷启动后按 16×16 网格采样帧签名（亮度与 RGB 均值），等待 AE/AWB 收敛（连续稳定）或达到有界上限，避免固定跳帧抓到未收敛画面。
+   * 使用 `stb_image_resize2.h` 的 `stbir_resize_uint8_area`（可分离面积平均 / 缩小无混叠）将 RGB24 等比例缩放至 `192 x 192 x 3` letterbox 缓冲区。
 2. **夜间暗光环境检测**：
    * 在缩放后的 `192 x 192` 图像上快速计算平均亮度：$L = rac{1}{N}\sum (0.299R + 0.587G + 0.114B)$。
    * 若 $L < 25$ 且后续模型平均置信度 $< 0.40$，判定为夜间关灯暗光环境，自动切换至 `AppState::LOW_LIGHT_FALLBACK`（降级为按基础速率的纯时间计时模式），避免误判用户已离开座位。

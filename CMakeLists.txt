@@ -159,6 +159,7 @@ if(EDGEGLOW_BUILD_TESTS)
         tests/test_diagnostics.cpp
         tests/test_fatigue_state.cpp
         tests/test_work_stats.cpp
+        tests/test_camera_quality.cpp
         src/fatigue_fsm.c
         src/fatigue_state.cpp
         src/work_stats.c
