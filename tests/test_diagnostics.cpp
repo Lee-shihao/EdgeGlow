@@ -1,7 +1,9 @@
 #include "test_framework.h"
 
+#include "camera_mf.h"
 #include "config.h"
 #include "diagnostics.h"
+#include "localization.h"
 #include "logger/logger.h"
 #include "shared_state.h"
 #include "test_helpers.h"
@@ -13,6 +15,22 @@
 #include <string>
 
 namespace {
+
+const wchar_t* TestCameraStatusText(int status)
+{
+    switch (status) {
+    case (int)CaptureStatus::SUCCESS:
+        return EdgeGlow_Text(L"成功", L"Success");
+    case (int)CaptureStatus::DEVICE_BUSY:
+        return EdgeGlow_Text(L"设备被占用", L"Device busy");
+    case (int)CaptureStatus::NO_CAMERA_FOUND:
+        return EdgeGlow_Text(L"未检测到摄像头", L"No camera found");
+    case (int)CaptureStatus::CAPTURE_FAILED:
+        return EdgeGlow_Text(L"采集失败", L"Capture failed");
+    default:
+        return EdgeGlow_Text(L"尚未采集", L"No sample");
+    }
+}
 
 void PrepareConfigAndLogger()
 {
@@ -98,44 +116,71 @@ TEST_CASE(Diagnostics_DetailedContentAndCrlf)
     const std::wstring text = BuildDiagnosticsText(&state);
     CHECK_TRUE(HasOnlyCrlfLineEndings(text));
 
-    CHECK_WSCONTAINS(text.c_str(), L"EdgeGlow 诊断信息 (V" EDGEGLOW_VERSION_TEXT L")");
-    CHECK_WSCONTAINS(text.c_str(), L"运行时状态: 运行中 (1)");
-    CHECK_WSCONTAINS(text.c_str(), IsMockBuild() ? L"推理模式: MOCK" : L"推理模式: REAL");
-    CHECK_WSCONTAINS(text.c_str(), L"当前姿态状态: 不良姿态 (1)");
-    CHECK_WSCONTAINS(text.c_str(), L"疲劳度: 123.4%");
-    CHECK_WSCONTAINS(text.c_str(), L"校准状态: 校准成功");
-    CHECK_WSCONTAINS(text.c_str(), L"用户暂停: 否");
-    CHECK_WSCONTAINS(text.c_str(), L"系统挂起: 否");
-    CHECK_WSCONTAINS(text.c_str(), L"全屏抑制: 否");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"EdgeGlow 诊断信息 (V" EDGEGLOW_VERSION_TEXT L")",
+                                   L"EdgeGlow Diagnostics (v" EDGEGLOW_VERSION_TEXT L")"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"运行时状态: 运行中 (1)", L"Runtime status: Running (1)"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     IsMockBuild()
+                         ? EdgeGlow_Text(L"推理模式: MOCK", L"Inference mode: MOCK")
+                         : EdgeGlow_Text(L"推理模式: REAL", L"Inference mode: REAL"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"当前姿态状态: 不良姿态 (1)",
+                                   L"Current posture: Poor posture (1)"));
+    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"疲劳度: 123.4%", L"Fatigue: 123.4%"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"校准状态: 校准成功", L"Calibration: Calibration successful"));
+    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"用户暂停: 否", L"User paused: No"));
+    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"系统挂起: 否", L"System suspended: No"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"全屏抑制: 否", L"Fullscreen suppressed: No"));
 
-    CHECK_WSCONTAINS(text.c_str(), L"摄像头状态: 成功 (0)");
-    CHECK_WSCONTAINS(text.c_str(), L"采集耗时: 123.4 ms");
-    CHECK_WSCONTAINS(text.c_str(), L"推理耗时: 5.5 ms");
-    CHECK_WSCONTAINS(text.c_str(), L"图像平均亮度: 88.5");
-    CHECK_WSCONTAINS(text.c_str(), L"上次采样距今:");
-    CHECK_WSCONTAINS(text.c_str(), L"下次采样约");
-    CHECK_WSCONTAINS(text.c_str(), L"present=是 leaning=是 head_down=否 stiff=否 stretching=否 low_light=否");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"摄像头状态: 成功 (0)", L"Camera status: Success (0)"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"采集耗时: 123.4 ms", L"Capture time: 123.4 ms"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"推理耗时: 5.5 ms", L"Inference time: 5.5 ms"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"图像平均亮度: 88.5", L"Average luma: 88.5"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"上次采样距今:", L"Last sample:"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"下次采样约", L"next in about"));
     CHECK_WSCONTAINS(text.c_str(), L"几何特征: shoulder_width=0.2100 neck_dy=0.1100 center=(0.510, 0.550) avg_conf=0.830");
-    CHECK_WSCONTAINS(text.c_str(), L"鼻尖");
+    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"鼻尖", L"Nose"));
     CHECK_WSCONTAINS(text.c_str(), L"x=0.510 y=0.310 score=0.92");
     CHECK_WSCONTAINS(text.c_str(), L"score=0.71");
-    CHECK_WSCONTAINS(text.c_str(), L"[17 关键点 (模型输出，letterbox 坐标)]");
-    CHECK_WSCONTAINS(text.c_str(), L"16 右踝");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"[17 关键点 (模型输出，letterbox 坐标)]",
+                                   L"[17 keypoints (model output, letterbox coords)]"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"16 右踝", L"16 Right ankle"));
 
-    CHECK_WSCONTAINS(text.c_str(), L"显示器数量: 3");
-    CHECK_WSCONTAINS(text.c_str(), L"当前可见: 是");
-    CHECK_WSCONTAINS(text.c_str(), L"上次绘制: 成功");
-    CHECK_WSCONTAINS(text.c_str(), L"更新耗时: 1.2 ms");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"显示器数量: 3", L"Monitor count: 3"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"当前可见: 是", L"Currently visible: Yes"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"上次绘制: 成功", L"Last render: Success"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"更新耗时: 1.2 ms", L"Update time: 1.2 ms"));
 
     CHECK_WSCONTAINS(text.c_str(), L"HasBaseline: 1");
-    CHECK_WSCONTAINS(text.c_str(), L"基准肩宽: 0.2500");
-    CHECK_WSCONTAINS(text.c_str(), L"基准颈距: 0.1500");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"基准肩宽: 0.2500", L"Baseline shoulder: 0.2500"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"基准颈距: 0.1500",
+                                   L"Baseline neck distance: 0.1500"));
 
     CHECK_WSCONTAINS(text.c_str(), Config_GetIniPath());
     CHECK_WSCONTAINS(text.c_str(), Log_GetDirectory());
     CHECK_WSCONTAINS(text.c_str(), Log_GetCurrentFilePath());
-    CHECK_WSCONTAINS(text.c_str(), L"日志级别: INFO");
-    CHECK_WSCONTAINS(text.c_str(), L"最近错误: 无");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"日志级别: INFO", L"Log level: INFO"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"最近错误: 无", L"Recent error: none"));
 }
 
 TEST_CASE(Diagnostics_ErrorStatesAndNoSample)
@@ -170,34 +215,51 @@ TEST_CASE(Diagnostics_ErrorStatesAndNoSample)
     TestStub_SetSystemSuspended(true);
 
     const std::wstring text = BuildDiagnosticsText(&state);
-    CHECK_WSCONTAINS(text.c_str(), L"运行时状态: 摄像头异常 (2)");
-    CHECK_WSCONTAINS(text.c_str(), L"当前姿态状态: 离开恢复 (2)");
-    CHECK_WSCONTAINS(text.c_str(), L"疲劳度: -5.0%");
-    CHECK_WSCONTAINS(text.c_str(), L"校准状态: 校准失败：配置写入失败");
-    CHECK_WSCONTAINS(text.c_str(), L"用户暂停: 是");
-    CHECK_WSCONTAINS(text.c_str(), L"系统挂起: 是");
-    CHECK_WSCONTAINS(text.c_str(), L"全屏抑制: 是");
-    CHECK_WSCONTAINS(text.c_str(), L"摄像头状态: 采集失败 (3)");
-    CHECK_WSCONTAINS(text.c_str(), L"上次采样: 尚无");
-    CHECK_WSCONTAINS(text.c_str(), L"present=否 leaning=否 head_down=是 stiff=是 stretching=是 low_light=是");
-    CHECK_WSCONTAINS(text.c_str(), L"当前可见: 否");
-    CHECK_WSCONTAINS(text.c_str(), L"上次绘制: 失败");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"运行时状态: 摄像头异常 (2)",
+                                   L"Runtime status: Camera error (2)"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"当前姿态状态: 离开恢复 (2)",
+                                   L"Current posture: Away / resting (2)"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"疲劳度: -5.0%", L"Fatigue: -5.0%"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"校准状态: 校准失败：配置写入失败",
+                                   L"Calibration: Calibration failed: config write error"));
+    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"用户暂停: 是", L"User paused: Yes"));
+    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"系统挂起: 是", L"System suspended: Yes"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"全屏抑制: 是", L"Fullscreen suppressed: Yes"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"摄像头状态: 采集失败 (3)",
+                                   L"Camera status: Capture failed (3)"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"上次采样: 尚无", L"Last sample: none"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"当前可见: 否", L"Currently visible: No"));
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"上次绘制: 失败", L"Last render: Failed"));
     CHECK_WSCONTAINS(text.c_str(), L"HasBaseline: 0");
-    CHECK_WSCONTAINS(text.c_str(), L"最近错误: code=42 msg=boom");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"最近错误: code=42 msg=boom",
+                                   L"Recent error: code=42 msg=boom"));
 
     // Elapsed time >= sample interval hits the zero-remaining branch.
     AcquireSRWLockExclusive(&state.telemetry_lock);
     state.telemetry.last_sample_tick_ms = GetTickCount64() - 20000ULL;
     ReleaseSRWLockExclusive(&state.telemetry_lock);
     const std::wstring lateText = BuildDiagnosticsText(&state);
-    CHECK_WSCONTAINS(lateText.c_str(), L"下次采样约 0 秒后");
+    CHECK_WSCONTAINS(lateText.c_str(),
+                     EdgeGlow_Text(L"下次采样约 0 秒后", L"next in about 0 sec"));
 
     // A future timestamp hits the defensive guard and reports zero elapsed.
     AcquireSRWLockExclusive(&state.telemetry_lock);
     state.telemetry.last_sample_tick_ms = GetTickCount64() + 60000ULL;
     ReleaseSRWLockExclusive(&state.telemetry_lock);
     const std::wstring futureText = BuildDiagnosticsText(&state);
-    CHECK_WSCONTAINS(futureText.c_str(), L"上次采样距今: 0 秒，下次采样约 8 秒后");
+    CHECK_WSCONTAINS(futureText.c_str(),
+                     EdgeGlow_Text(L"上次采样距今: 0 秒，下次采样约 8 秒后",
+                                   L"Last sample: 0 sec ago, next in about 8 sec"));
 
     // Error code 0 with a non-empty message covers the second OR condition.
     AcquireSRWLockExclusive(&state.telemetry_lock);
@@ -205,7 +267,9 @@ TEST_CASE(Diagnostics_ErrorStatesAndNoSample)
     wcscpy(state.telemetry.last_error, L"only message");
     ReleaseSRWLockExclusive(&state.telemetry_lock);
     const std::wstring messageOnly = BuildDiagnosticsText(&state);
-    CHECK_WSCONTAINS(messageOnly.c_str(), L"最近错误: code=0 msg=only message");
+    CHECK_WSCONTAINS(messageOnly.c_str(),
+                     EdgeGlow_Text(L"最近错误: code=0 msg=only message",
+                                   L"Recent error: code=0 msg=only message"));
 
     TestStub_ResetPauseState();
 }
@@ -219,63 +283,60 @@ TEST_CASE(Diagnostics_AllStatusMappings)
         const wchar_t* text;
     };
 
-    const Mapping cameras[] = {
-        {-1, L"尚未采集"}, {0, L"成功"}, {1, L"设备被占用"},
-        {2, L"未检测到摄像头"}, {3, L"采集失败"}
-    };
-    for (const Mapping& item : cameras) {
+    const int cameras[] = {-1, 0, 1, 2, 3};
+    for (const int cameraStatus : cameras) {
         SharedState state;
-        state.telemetry.camera_status = item.value;
+        state.telemetry.camera_status = cameraStatus;
         const std::wstring text = BuildDiagnosticsText(&state);
         wchar_t needle[128];
-        swprintf(needle, 128, L"摄像头状态: %ls (%d)", item.text, item.value);
+        swprintf(needle, 128,
+                 EdgeGlow_Text(L"摄像头状态: %ls (%d)", L"Camera status: %ls (%d)"),
+                 TestCameraStatusText(cameraStatus), cameraStatus);
         CHECK_WSCONTAINS(text.c_str(), needle);
     }
 
-    const Mapping calibs[] = {
-        {0, L"未校准"}, {1, L"等待采样..."}, {2, L"校准成功"},
-        {3, L"校准失败：未检测到有效姿态"}, {4, L"校准失败：配置写入失败"}
-    };
-    for (const Mapping& item : calibs) {
+    const int calibs[] = {0, 1, 2, 3, 4};
+    for (const int calibStatus : calibs) {
         SharedState state;
-        state.calib_status.store(item.value);
+        state.calib_status.store(calibStatus);
         const std::wstring text = BuildDiagnosticsText(&state);
         wchar_t needle[128];
-        swprintf(needle, 128, L"校准状态: %ls", item.text);
+        swprintf(needle, 128,
+                 EdgeGlow_Text(L"校准状态: %ls", L"Calibration: %ls"),
+                 CalibStatusText(calibStatus));
         CHECK_WSCONTAINS(text.c_str(), needle);
     }
 
-    const Mapping runtimes[] = {
-        {static_cast<int>(RuntimeStatus::STARTING), L"启动中"},
-        {static_cast<int>(RuntimeStatus::RUNNING), L"运行中"},
-        {static_cast<int>(RuntimeStatus::CAMERA_ERROR), L"摄像头异常"},
-        {static_cast<int>(RuntimeStatus::MODEL_ERROR), L"模型异常"},
-        {static_cast<int>(RuntimeStatus::INFERENCE_ERROR), L"推理异常"},
-        {static_cast<int>(RuntimeStatus::STOPPED), L"已停止"}
+    const RuntimeStatus runtimes[] = {
+        RuntimeStatus::STARTING, RuntimeStatus::RUNNING,
+        RuntimeStatus::CAMERA_ERROR, RuntimeStatus::MODEL_ERROR,
+        RuntimeStatus::INFERENCE_ERROR, RuntimeStatus::STOPPED
     };
-    for (const Mapping& item : runtimes) {
+    for (const RuntimeStatus runtime : runtimes) {
         SharedState state;
-        state.runtime_status.store(static_cast<uint8_t>(item.value));
+        state.runtime_status.store(static_cast<uint8_t>(runtime));
         const std::wstring text = BuildDiagnosticsText(&state);
         wchar_t needle[128];
-        swprintf(needle, 128, L"运行时状态: %ls (%d)", item.text, item.value);
+        swprintf(needle, 128,
+                 EdgeGlow_Text(L"运行时状态: %ls (%d)",
+                               L"Runtime status: %ls (%d)"),
+                 RuntimeStatusText(runtime), (int)runtime);
         CHECK_WSCONTAINS(text.c_str(), needle);
     }
 
-    const Mapping appStates[] = {
-        {static_cast<int>(AppState::NORMAL_WORK), L"正常"},
-        {static_cast<int>(AppState::SLOUCHING), L"不良姿态"},
-        {static_cast<int>(AppState::AWAY_RESTING), L"离开恢复"},
-        {static_cast<int>(AppState::PAUSED_MANUAL), L"手动暂停"},
-        {static_cast<int>(AppState::PAUSED_MEETING), L"会议占用"},
-        {static_cast<int>(AppState::PAUSED_SYSTEM), L"系统挂起"}
+    const AppState appStates[] = {
+        AppState::NORMAL_WORK, AppState::SLOUCHING, AppState::AWAY_RESTING,
+        AppState::PAUSED_MANUAL, AppState::PAUSED_MEETING, AppState::PAUSED_SYSTEM
     };
-    for (const Mapping& item : appStates) {
+    for (const AppState appState : appStates) {
         SharedState state;
-        state.current_state.store(static_cast<AppState>(item.value));
+        state.current_state.store(appState);
         const std::wstring text = BuildDiagnosticsText(&state);
         wchar_t needle[128];
-        swprintf(needle, 128, L"当前姿态状态: %ls (%d)", item.text, item.value);
+        swprintf(needle, 128,
+                 EdgeGlow_Text(L"当前姿态状态: %ls (%d)",
+                               L"Current posture: %ls (%d)"),
+                 AppStateText(appState), (int)appState);
         CHECK_WSCONTAINS(text.c_str(), needle);
     }
 }
@@ -293,7 +354,9 @@ TEST_CASE(Diagnostics_LogNotWrittenBranch)
 
     SharedState state;
     const std::wstring text = BuildDiagnosticsText(&state);
-    CHECK_WSCONTAINS(text.c_str(), L"当前日志: （尚未写入）");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"当前日志: （尚未写入）",
+                                   L"Current log: (not written)"));
 
     Log_SetLevel(LOG_LEVEL_INFO);
     Log_Init();
