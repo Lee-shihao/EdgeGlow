@@ -148,7 +148,9 @@ TEST_CASE(Diagnostics_DetailedContentAndCrlf)
                      EdgeGlow_Text(L"上次采样距今:", L"Last sample:"));
     CHECK_WSCONTAINS(text.c_str(),
                      EdgeGlow_Text(L"下次采样约", L"next in about"));
-    CHECK_WSCONTAINS(text.c_str(), L"几何特征: shoulder_width=0.2100 neck_dy=0.1100 center=(0.510, 0.550) avg_conf=0.830");
+    CHECK_WSCONTAINS(text.c_str(),
+                     EdgeGlow_Text(L"几何特征: shoulder_width=0.2100 neck_dy=0.1100 center=(0.510, 0.550) avg_conf=0.830",
+                                   L"Geometry: shoulder_width=0.2100 neck_dy=0.1100 center=(0.510, 0.550) avg_conf=0.830"));
     CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"鼻尖", L"Nose"));
     CHECK_WSCONTAINS(text.c_str(), L"x=0.510 y=0.310 score=0.92");
     CHECK_WSCONTAINS(text.c_str(), L"score=0.71");
