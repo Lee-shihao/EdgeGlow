@@ -5,7 +5,7 @@
 EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and poor posture. It uses a local camera and ONNX Runtime to detect posture, then provides gentle reminders through a screen-edge glow.
 
 **Platform:** Windows 10 / 11 x64  
-**Current release:** 1.1.0  
+**Current release:** 1.2.0  
 **License:** [MIT](LICENSE)
 
 ## Features
@@ -23,8 +23,8 @@ EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and 
 
 Download the latest Windows release from [GitHub Releases](https://github.com/Lee-shihao/EdgeGlow/releases).
 
-- `EdgeGlow-Setup-1.1.0.exe`: standard installation
-- `EdgeGlow-Portable-1.1.0.exe`: no-install portable edition
+- `EdgeGlow-Setup-1.2.0.exe`: standard installation
+- `EdgeGlow-Portable-1.2.0.exe`: no-install portable edition
 
 ## Quick start
 
@@ -37,7 +37,7 @@ The app automatically uses English or Simplified Chinese based on the Windows us
 
 ## Privacy
 
-EdgeGlow processes camera samples locally. Images are not uploaded or saved. Configuration and logs remain under the current user's local application data directory.
+EdgeGlow processes camera samples locally. Images are never uploaded. By default frames are not saved. When the log level is set to DEBUG or TRACE for troubleshooting, the 192x192 analysis frames are saved locally as PPM files (up to 200 rolling files) under `%LOCALAPPDATA%\EdgeGlow\logs\presence\`; returning the log level to INFO stops saving. Configuration and logs remain under the current user's local application data directory.
 
 ## Build
 
