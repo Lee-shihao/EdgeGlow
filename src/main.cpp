@@ -7,6 +7,7 @@
 #include "fatigue_state.h"
 #include "inference.h"
 #include "logger/logger.h"
+#include "localization.h"
 #include "overlay_win32.h"
 #include "overlay_math.h"
 #include "preview_window.h"
@@ -662,8 +663,10 @@ int EdgeGlowMain(HINSTANCE hInstance)
                      activated ? 1 : 0);
             const wchar_t* message =
                 activated
-                    ? L"EdgeGlow 已在运行，已为你打开现有实例的状态面板。"
-                    : L"EdgeGlow 已在运行，请稍候查看系统托盘图标。";
+                    ? EdgeGlow_Text(L"EdgeGlow 已在运行，已为你打开现有实例的状态面板。",
+                                    L"EdgeGlow is already running. The status panel has been opened.")
+                    : EdgeGlow_Text(L"EdgeGlow 已在运行，请稍候查看系统托盘图标。",
+                                    L"EdgeGlow is already running. Check the system tray.");
             (void)MessageBoxW(nullptr, message, L"EdgeGlow",
                               MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
         }

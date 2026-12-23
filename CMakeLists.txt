@@ -37,6 +37,7 @@ add_executable(EdgeGlow WIN32
     src/overlay_math.cpp
     src/preview_window.cpp
     src/donation_window.cpp
+    src/localization.h
     src/video_convert.cpp
     src/resource.rc
 )

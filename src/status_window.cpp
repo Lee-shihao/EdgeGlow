@@ -4,6 +4,7 @@
 #include "config.h"
 #include "fatigue_fsm.h"
 #include "logger/logger.h"
+#include "localization.h"
 #include "resource.h"
 #include "tray_win32.h"
 
@@ -307,14 +308,14 @@ void DrawHeaderIcon(Graphics& g, const RectF& rect)
 const wchar_t* StateValueText(AppState state)
 {
     switch (state) {
-    case AppState::NORMAL_WORK:        return L"正常坐姿";
-    case AppState::SLOUCHING:          return L"不良姿态";
-    case AppState::AWAY_RESTING:       return L"离开恢复";
-    case AppState::PAUSED_MANUAL:      return L"手动暂停";
-    case AppState::PAUSED_MEETING:     return L"会议占用";
-    case AppState::PAUSED_SYSTEM:      return L"系统挂起";
-    case AppState::LOW_LIGHT_FALLBACK: return L"暗光计时";
-    default:                           return L"未知";
+    case AppState::NORMAL_WORK:        return EdgeGlow_Text(L"正常坐姿", L"Normal posture");
+    case AppState::SLOUCHING:          return EdgeGlow_Text(L"不良姿态", L"Poor posture");
+    case AppState::AWAY_RESTING:       return EdgeGlow_Text(L"离开恢复", L"Away / resting");
+    case AppState::PAUSED_MANUAL:      return EdgeGlow_Text(L"手动暂停", L"Manually paused");
+    case AppState::PAUSED_MEETING:     return EdgeGlow_Text(L"会议占用", L"Meeting / camera occupied");
+    case AppState::PAUSED_SYSTEM:      return EdgeGlow_Text(L"系统挂起", L"System suspended");
+    case AppState::LOW_LIGHT_FALLBACK: return EdgeGlow_Text(L"暗光计时", L"Low-light timing");
+    default:                           return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }
 
@@ -544,10 +545,13 @@ void Render(Graphics& g, int width, int height)
     swprintf(scoreBuffer, 32, L"%.1f%%", score);
     DrawTextRect(g, scoreBuffer, g_layout.scoreText, *g_fonts.score,
                  score >= 100.0f ? Color(255, 255, 107, 107) : kColorTextPrimary);
-    DrawTextRect(g, L"当前疲劳度", g_layout.scoreLabel, *g_fonts.cardLabel, kColorTextSecondary);
+    DrawTextRect(g, EdgeGlow_Text(L"当前疲劳度", L"Fatigue"),
+                 g_layout.scoreLabel, *g_fonts.cardLabel, kColorTextSecondary);
     {
         wchar_t rhythmLabel[64] = {};
-        (void)swprintf(rhythmLabel, 64, L"内置节律：%d 分钟工作 · %d 分钟休息",
+        (void)swprintf(rhythmLabel, 64,
+                       EdgeGlow_Text(L"内置节律：%d 分钟工作 · %d 分钟休息",
+                                     L"Rhythm: %d min work · %d min rest"),
                        EG_WORK_DURATION_SEC / 60, EG_REST_DURATION_SEC / 60);
         const float margin = static_cast<float>(S(24));
         const RectF rhythmRect(static_cast<float>(width) - margin - static_cast<float>(S(260)),
@@ -561,40 +565,40 @@ void Render(Graphics& g, int width, int height)
     // Summary cards
     wchar_t nextBuffer[32];
     if (paused) {
-        wcscpy(nextBuffer, L"已暂停");
+        wcscpy(nextBuffer, EdgeGlow_Text(L"已暂停", L"Paused"));
     } else if (snapshot.last_sample_tick_ms == 0) {
-        wcscpy(nextBuffer, L"等待中");
+        wcscpy(nextBuffer, EdgeGlow_Text(L"等待中", L"Waiting"));
     } else if (remainingSeconds <= 0) {
-        wcscpy(nextBuffer, L"即将采样");
+        wcscpy(nextBuffer, EdgeGlow_Text(L"即将采样", L"Sampling soon"));
     } else {
-        swprintf(nextBuffer, 32, L"%lld 秒", remainingSeconds);
+        swprintf(nextBuffer, 32, EdgeGlow_Text(L"%lld 秒", L"%lld sec"), remainingSeconds);
     }
 
-    const wchar_t* cameraValue = L"尚未采集";
+    const wchar_t* cameraValue = EdgeGlow_Text(L"尚未采集", L"No sample");
     switch (snapshot.camera_status) {
-    case static_cast<int>(CaptureStatus::SUCCESS):         cameraValue = L"已连接"; break;
-    case static_cast<int>(CaptureStatus::DEVICE_BUSY):     cameraValue = L"被占用"; break;
-    case static_cast<int>(CaptureStatus::NO_CAMERA_FOUND): cameraValue = L"未检测到"; break;
-    case static_cast<int>(CaptureStatus::CAPTURE_FAILED):  cameraValue = L"采集失败"; break;
+    case static_cast<int>(CaptureStatus::SUCCESS):         cameraValue = EdgeGlow_Text(L"已连接", L"Connected"); break;
+    case static_cast<int>(CaptureStatus::DEVICE_BUSY):     cameraValue = EdgeGlow_Text(L"被占用", L"Busy"); break;
+    case static_cast<int>(CaptureStatus::NO_CAMERA_FOUND): cameraValue = EdgeGlow_Text(L"未检测到", L"Not found"); break;
+    case static_cast<int>(CaptureStatus::CAPTURE_FAILED):  cameraValue = EdgeGlow_Text(L"采集失败", L"Capture failed"); break;
     default: break;
     }
 
-    const wchar_t* aiValue = L"正常";
+    const wchar_t* aiValue = EdgeGlow_Text(L"正常", L"Normal");
     if (IsMockBuild()) {
-        aiValue = L"MOCK 模拟";
+        aiValue = EdgeGlow_Text(L"MOCK 模拟", L"MOCK");
     } else if (runtime == RuntimeStatus::MODEL_ERROR) {
-        aiValue = L"模型异常";
+        aiValue = EdgeGlow_Text(L"模型异常", L"Model error");
     } else if (runtime == RuntimeStatus::INFERENCE_ERROR) {
-        aiValue = L"推理异常";
+        aiValue = EdgeGlow_Text(L"推理异常", L"Inference error");
     } else if (snapshot.last_sample_tick_ms == 0) {
-        aiValue = L"等待中";
+        aiValue = EdgeGlow_Text(L"等待中", L"Waiting");
     }
 
-    DrawCard(g, g_layout.cards[0], L"当前姿态", StateValueText(appState), kColorTextPrimary);
-    DrawCard(g, g_layout.cards[1], L"下次采样", nextBuffer, kColorTextPrimary);
-    DrawCard(g, g_layout.cards[2], L"摄像头", cameraValue,
+    DrawCard(g, g_layout.cards[0], EdgeGlow_Text(L"当前姿态", L"Posture"), StateValueText(appState), kColorTextPrimary);
+    DrawCard(g, g_layout.cards[1], EdgeGlow_Text(L"下次采样", L"Next sample"), nextBuffer, kColorTextPrimary);
+    DrawCard(g, g_layout.cards[2], EdgeGlow_Text(L"摄像头", L"Camera"), cameraValue,
              runtime == RuntimeStatus::CAMERA_ERROR ? kColorRed : kColorTextPrimary);
-    DrawCard(g, g_layout.cards[3], L"AI 推理", aiValue,
+    DrawCard(g, g_layout.cards[3], EdgeGlow_Text(L"AI 推理", L"AI inference"), aiValue,
              IsMockBuild() ? kColorYellow
                            : (runtime == RuntimeStatus::MODEL_ERROR ||
                                       runtime == RuntimeStatus::INFERENCE_ERROR
@@ -602,9 +606,13 @@ void Render(Graphics& g, int width, int height)
                                   : kColorTextPrimary));
 
     // Quick actions
-    DrawTextRect(g, L"快速操作", g_layout.quickTitle, *g_fonts.section, kColorTextPrimary);
+    DrawTextRect(g, EdgeGlow_Text(L"快速操作", L"Quick actions"),
+                 g_layout.quickTitle, *g_fonts.section, kColorTextPrimary);
     static const wchar_t* const kQuickLabels[4] = {
-        L"姿态校准", L"测试红光", L"重置疲劳", L"暂停提醒"
+        EdgeGlow_Text(L"姿态校准", L"Calibrate"),
+        EdgeGlow_Text(L"测试红光", L"Test glow"),
+        EdgeGlow_Text(L"重置疲劳", L"Reset fatigue"),
+        EdgeGlow_Text(L"暂停提醒", L"Pause")
     };
     for (int i = 0; i < 4; ++i) {
         const bool hovered = (g_hoverIndex == kHitQuickBase + i);
@@ -624,7 +632,7 @@ void Render(Graphics& g, int width, int height)
         }
         const wchar_t* label = kQuickLabels[i];
         if (i == 3 && paused) {
-            label = L"恢复提醒";
+            label = EdgeGlow_Text(L"恢复提醒", L"Resume");
         }
         const RectF labelRect(button.X, button.Y + SF(34.0f), button.Width, SF(22.0f));
         DrawTextRect(g, label, labelRect, *g_fonts.button, kColorTextPrimary,
@@ -632,7 +640,8 @@ void Render(Graphics& g, int width, int height)
     }
 
     // Diagnostics
-    DrawTextRect(g, L"运行诊断", g_layout.diagTitle, *g_fonts.section, kColorTextPrimary);
+    DrawTextRect(g, EdgeGlow_Text(L"运行诊断", L"Diagnostics"),
+                 g_layout.diagTitle, *g_fonts.section, kColorTextPrimary);
     struct DiagRow {
         const wchar_t* label;
         const wchar_t* status;
@@ -640,57 +649,57 @@ void Render(Graphics& g, int width, int height)
     };
     DiagRow rows[4];
 
-    rows[0].label = L"摄像头采集";
+    rows[0].label = EdgeGlow_Text(L"摄像头采集", L"Camera capture");
     if (snapshot.camera_status == static_cast<int>(CaptureStatus::SUCCESS)) {
-        rows[0].status = L"正常";
+        rows[0].status = EdgeGlow_Text(L"正常", L"Normal");
         rows[0].level = StatusLevel::Ok;
     } else if (snapshot.camera_status == static_cast<int>(CaptureStatus::DEVICE_BUSY)) {
-        rows[0].status = L"被占用";
+        rows[0].status = EdgeGlow_Text(L"被占用", L"Busy");
         rows[0].level = StatusLevel::Warn;
     } else if (snapshot.camera_status < 0) {
-        rows[0].status = L"未采集";
+        rows[0].status = EdgeGlow_Text(L"未采集", L"No sample");
         rows[0].level = StatusLevel::Muted;
     } else {
-        rows[0].status = L"异常";
+        rows[0].status = EdgeGlow_Text(L"异常", L"Error");
         rows[0].level = StatusLevel::Error;
     }
 
-    rows[1].label = L"姿态推理";
+    rows[1].label = EdgeGlow_Text(L"姿态推理", L"Pose inference");
     if (IsMockBuild()) {
-        rows[1].status = L"模拟模式";
+        rows[1].status = EdgeGlow_Text(L"模拟模式", L"Mock mode");
         rows[1].level = StatusLevel::Warn;
     } else if (runtime == RuntimeStatus::MODEL_ERROR) {
-        rows[1].status = L"模型异常";
+        rows[1].status = EdgeGlow_Text(L"模型异常", L"Model error");
         rows[1].level = StatusLevel::Error;
     } else if (runtime == RuntimeStatus::INFERENCE_ERROR) {
-        rows[1].status = L"推理异常";
+        rows[1].status = EdgeGlow_Text(L"推理异常", L"Inference error");
         rows[1].level = StatusLevel::Error;
     } else if (snapshot.camera_status == static_cast<int>(CaptureStatus::SUCCESS)) {
-        rows[1].status = L"正常";
+        rows[1].status = EdgeGlow_Text(L"正常", L"Normal");
         rows[1].level = StatusLevel::Ok;
     } else {
-        rows[1].status = L"等待中";
+        rows[1].status = EdgeGlow_Text(L"等待中", L"Waiting");
         rows[1].level = StatusLevel::Muted;
     }
 
-    rows[2].label = L"Overlay 渲染";
+    rows[2].label = EdgeGlow_Text(L"Overlay 渲染", L"Overlay");
     if (snapshot.overlay_monitor_count <= 0) {
-        rows[2].status = L"未初始化";
+        rows[2].status = EdgeGlow_Text(L"未初始化", L"Not initialized");
         rows[2].level = StatusLevel::Error;
     } else if (snapshot.overlay_last_ok) {
-        rows[2].status = L"正常";
+        rows[2].status = EdgeGlow_Text(L"正常", L"Normal");
         rows[2].level = StatusLevel::Ok;
     } else {
-        rows[2].status = L"绘制失败";
+        rows[2].status = EdgeGlow_Text(L"绘制失败", L"Render failed");
         rows[2].level = StatusLevel::Error;
     }
 
-    rows[3].label = L"坐姿校准";
+    rows[3].label = EdgeGlow_Text(L"坐姿校准", L"Calibration");
     switch (calibStatus) {
-    case 0:  rows[3].status = L"未校准";     rows[3].level = StatusLevel::Muted; break;
-    case 1:  rows[3].status = L"等待采样";   rows[3].level = StatusLevel::Warn; break;
-    case 2:  rows[3].status = L"成功";       rows[3].level = StatusLevel::Ok; break;
-    default: rows[3].status = L"失败";       rows[3].level = StatusLevel::Error; break;
+    case 0:  rows[3].status = EdgeGlow_Text(L"未校准", L"Not calibrated"); rows[3].level = StatusLevel::Muted; break;
+    case 1:  rows[3].status = EdgeGlow_Text(L"等待采样", L"Waiting"); rows[3].level = StatusLevel::Warn; break;
+    case 2:  rows[3].status = EdgeGlow_Text(L"成功", L"Success"); rows[3].level = StatusLevel::Ok; break;
+    default: rows[3].status = EdgeGlow_Text(L"失败", L"Failed"); rows[3].level = StatusLevel::Error; break;
     }
 
     for (int i = 0; i < 4; ++i) {
@@ -706,11 +715,18 @@ void Render(Graphics& g, int width, int height)
 
     // Secondary chips
     static const wchar_t* const kChipLabels[8] = {
-        L"纯红测试", L"导出诊断", L"打开日志", L"姿态预览",
-        nullptr, L"支持捐赠", L"GitHub Star", L"反馈 Bug"
+        EdgeGlow_Text(L"纯红测试", L"Red test"),
+        EdgeGlow_Text(L"导出诊断", L"Export diag"),
+        EdgeGlow_Text(L"打开日志", L"Open logs"),
+        EdgeGlow_Text(L"姿态预览", L"Pose preview"),
+        nullptr,
+        EdgeGlow_Text(L"支持捐赠", L"Donate"),
+        L"GitHub Star",
+        EdgeGlow_Text(L"反馈 Bug", L"Report bug")
     };
     wchar_t levelLabel[48];
-    swprintf(levelLabel, 48, L"日志: %ls", Log_GetLevelName());
+    swprintf(levelLabel, 48, EdgeGlow_Text(L"日志: %ls", L"Log: %ls"),
+             Log_GetLevelName());
     for (int i = 0; i < 8; ++i) {
         const bool hovered = (g_hoverIndex == kHitChipBase + i);
         FillRoundRect(g, g_layout.chips[i], SF(8.0f),
@@ -724,7 +740,8 @@ void Render(Graphics& g, int width, int height)
     }
 
     // Today's work statistics (per-natural-day aggregation)
-    DrawTextRect(g, L"今日概览", g_layout.statsTitle, *g_fonts.section, kColorTextPrimary);
+    DrawTextRect(g, EdgeGlow_Text(L"今日概览", L"Today"),
+                 g_layout.statsTitle, *g_fonts.section, kColorTextPrimary);
     if (g_state != nullptr) {
         AcquireSRWLockShared(&g_state->telemetry_lock);
         const float workSec = g_state->today_work_sec;
@@ -740,9 +757,12 @@ void Render(Graphics& g, int width, int height)
             const int hours = total / 3600;
             const int mins = (total % 3600) / 60;
             if (hours > 0) {
-                (void)swprintf(out, cap, L"%d 小时 %d 分", hours, mins);
+                (void)swprintf(out, cap,
+                               EdgeGlow_Text(L"%d 小时 %d 分", L"%d hr %d min"),
+                               hours, mins);
             } else {
-                (void)swprintf(out, cap, L"%d 分", mins);
+                (void)swprintf(out, cap,
+                               EdgeGlow_Text(L"%d 分", L"%d min"), mins);
             }
         };
         wchar_t workText[48], restText[48], streakText[48], longestText[48];
@@ -755,16 +775,21 @@ void Render(Graphics& g, int width, int height)
                                 : 0;
 
         wchar_t line1[160], line2[160];
-        (void)swprintf(line1, 160, L"累计工作 %ls · 当前连续 %ls · 最长连续 %ls",
+        (void)swprintf(line1, 160,
+                       EdgeGlow_Text(L"累计工作 %ls · 当前连续 %ls · 最长连续 %ls",
+                                     L"Worked %ls · Streak %ls · Best %ls"),
                        workText, streakText, longestText);
-        (void)swprintf(line2, 160, L"休息 %ls · 提醒 %u 次 · 不良姿态 %d%%",
+        (void)swprintf(line2, 160,
+                       EdgeGlow_Text(L"休息 %ls · 提醒 %u 次 · 不良姿态 %d%%",
+                                     L"Rest %ls · Reminders %u · Poor posture %d%%"),
                        restText, reminders, poorPct);
         DrawTextRect(g, line1, g_layout.statsLine1, *g_fonts.small, kColorTextSecondary);
         DrawTextRect(g, line2, g_layout.statsLine2, *g_fonts.small, kColorTextSecondary);
     }
 
     // Recent logs
-    DrawTextRect(g, L"最近运行日志", g_layout.logTitle, *g_fonts.section, kColorTextPrimary);
+    DrawTextRect(g, EdgeGlow_Text(L"最近运行日志", L"Recent logs"),
+                 g_layout.logTitle, *g_fonts.section, kColorTextPrimary);
     LogRecentEntry entries[4] = {};
     const int entryCount = Log_GetRecentEntries(entries, 4);
     const float lineHeight = g_layout.logArea.Height / 4.0f;
@@ -1095,8 +1120,9 @@ bool StatusWindow_Init(HINSTANCE hInstance, SharedState* state, HWND commandTarg
     const int y = workArea.top + ((workArea.bottom - workArea.top) - height) / 2;
 
     g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kStatusClass,
-                             L"EdgeGlow 状态与调试面板", WS_POPUP,
-                             x, y, width, height,
+                             EdgeGlow_Text(L"EdgeGlow 状态与调试面板",
+                                           L"EdgeGlow status and diagnostics"),
+                             WS_POPUP, x, y, width, height,
                              nullptr, nullptr, hInstance, nullptr);
     if (g_hwnd == nullptr) {
         LOG_ERROR(L"StatusWindow: CreateWindowExW failed");

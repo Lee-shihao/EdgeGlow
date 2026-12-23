@@ -3,6 +3,7 @@
 #include "camera_mf.h"
 #include "config.h"
 #include "logger/logger.h"
+#include "localization.h"
 #include "tray_win32.h"
 #include "version.h"
 
@@ -27,17 +28,19 @@ void AddLine(std::wstring& text, const wchar_t* format, ...)
 const wchar_t* CameraStatusText(int status)
 {
     switch (status) {
-    case (int)CaptureStatus::SUCCESS:          return L"成功";
-    case (int)CaptureStatus::DEVICE_BUSY:      return L"设备被占用";
-    case (int)CaptureStatus::NO_CAMERA_FOUND:  return L"未检测到摄像头";
-    case (int)CaptureStatus::CAPTURE_FAILED:   return L"采集失败";
-    default:                                   return L"尚未采集";
+    case (int)CaptureStatus::SUCCESS:          return EdgeGlow_Text(L"成功", L"Success");
+    case (int)CaptureStatus::DEVICE_BUSY:      return EdgeGlow_Text(L"设备被占用", L"Device busy");
+    case (int)CaptureStatus::NO_CAMERA_FOUND:  return EdgeGlow_Text(L"未检测到摄像头", L"No camera found");
+    case (int)CaptureStatus::CAPTURE_FAILED:   return EdgeGlow_Text(L"采集失败", L"Capture failed");
+    default:                                   return EdgeGlow_Text(L"尚未采集", L"No sample");
     }
 }
 
 const wchar_t* BoolText(bool value)
 {
-    return value ? L"是" : L"否";
+    return value
+               ? EdgeGlow_Text(L"是", L"Yes")
+               : EdgeGlow_Text(L"否", L"No");
 }
 
 } // namespace

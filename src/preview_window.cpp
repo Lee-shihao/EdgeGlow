@@ -3,6 +3,7 @@
 #include "config.h"
 #include "fatigue_fsm.h"
 #include "logger/logger.h"
+#include "localization.h"
 #include "resource.h"
 
 #include <objbase.h>
@@ -296,12 +297,16 @@ void RenderPreviewContent(Graphics& g, const Telemetry& snapshot)
     if (!snapshot.preview_valid) {
         wchar_t subText[96] = {};
         const int interval = Config_Get() != nullptr ? Config_Get()->sample_interval_sec : 8;
-        (void)swprintf(subText, 96, L"摄像头每 %d 秒采样一次，请保持正面光照", interval);
+        (void)swprintf(subText, 96,
+                       EdgeGlow_Text(L"摄像头每 %d 秒采样一次，请保持正面光照",
+                                     L"Camera captures every %d seconds; keep a front-facing light"),
+                       interval);
         const float midY = rect.Y + rect.Height * 0.5f;
         DrawRoundRect(g, RectF(rect.X + SF(24.0f), midY - SF(46.0f),
                                rect.Width - SF(48.0f), SF(92.0f)),
                       SF(12.0f), kColorCardBorder, 1.0f);
-        DrawTextRect(g, L"等待首帧采样", RectF(rect.X, midY - SF(24.0f),
+        DrawTextRect(g, EdgeGlow_Text(L"等待首帧采样", L"Waiting for first frame"),
+                     RectF(rect.X, midY - SF(24.0f),
                                                rect.Width, SF(28.0f)),
                      *g_sectionFont, kColorTextSecondary, StringAlignmentCenter);
         DrawTextRect(g, subText, RectF(rect.X, midY + SF(8.0f),
@@ -383,7 +388,8 @@ void Render(Graphics& g, int width, int height)
 
     // Header
     DrawHeaderIcon(g, g_layout.headerIcon);
-    DrawTextRect(g, L"姿态预览", g_layout.headerTitle, *g_titleFont, kColorTextPrimary);
+    DrawTextRect(g, EdgeGlow_Text(L"姿态预览", L"Pose preview"),
+                 g_layout.headerTitle, *g_titleFont, kColorTextPrimary);
 
     StatusLevel headerLevel = StatusLevel::Ok;
     switch (runtime) {
@@ -414,12 +420,16 @@ void Render(Graphics& g, int width, int height)
     wchar_t confidenceText[32] = L"—";
     wchar_t lumaText[32] = L"—";
     wchar_t inferenceText[32] = L"—";
-    wchar_t geometryText[128] = L"肩宽 —  ·  颈距 —";
+    wchar_t geometryText[128] = {};
+    (void)swprintf(geometryText, 128,
+                   EdgeGlow_Text(L"肩宽 —  ·  颈距 —", L"Shoulder —  ·  Neck —"));
     if (snapshot.preview_valid) {
         (void)swprintf(confidenceText, 32, L"%.2f", snapshot.avg_confidence);
         (void)swprintf(lumaText, 32, L"%.1f", snapshot.avg_luma);
         (void)swprintf(inferenceText, 32, L"%.1f ms", snapshot.inference_ms);
-        (void)swprintf(geometryText, 128, L"肩宽 %.3f  ·  颈距 %.3f",
+        (void)swprintf(geometryText, 128,
+                       EdgeGlow_Text(L"肩宽 %.3f  ·  颈距 %.3f",
+                                     L"Shoulder %.3f  ·  Neck %.3f"),
                        snapshot.shoulder_width, snapshot.neck_dy);
     }
 
@@ -433,16 +443,22 @@ void Render(Graphics& g, int width, int height)
                                    : (snapshot.avg_luma < 60.0f ? kColorYellow
                                                                 : kColorTextPrimary))
                                 : kColorTextMuted;
-    DrawCard(g, g_layout.cards[0], L"平均置信度", confidenceText, confidenceColor);
-    DrawCard(g, g_layout.cards[1], L"画面亮度", lumaText, lumaColor);
-    DrawCard(g, g_layout.cards[2], L"推理耗时", inferenceText, kColorTextPrimary);
-    DrawCard(g, g_layout.cards[3], L"运行模式", IsMockBuild() ? L"MOCK" : L"REAL",
+    DrawCard(g, g_layout.cards[0], EdgeGlow_Text(L"平均置信度", L"Confidence"),
+             confidenceText, confidenceColor);
+    DrawCard(g, g_layout.cards[1], EdgeGlow_Text(L"画面亮度", L"Brightness"),
+             lumaText, lumaColor);
+    DrawCard(g, g_layout.cards[2], EdgeGlow_Text(L"推理耗时", L"Inference"),
+             inferenceText, kColorTextPrimary);
+    DrawCard(g, g_layout.cards[3], EdgeGlow_Text(L"运行模式", L"Mode"),
+             IsMockBuild() ? L"MOCK" : L"REAL",
              IsMockBuild() ? kColorYellow : kColorTextPrimary);
 
     DrawTextRect(g, geometryText, g_layout.geometryLine, *g_smallFont, kColorTextSecondary);
     {
         wchar_t rhythmText[64] = {};
-        (void)swprintf(rhythmText, 64, L"%d/%d 节律 · 疲劳 %.0f%%",
+        (void)swprintf(rhythmText, 64,
+                       EdgeGlow_Text(L"%d/%d 节律 · 疲劳 %.0f%%",
+                                     L"%d/%d rhythm · Fatigue %.0f%%"),
                        EG_WORK_DURATION_SEC / 60, EG_REST_DURATION_SEC / 60, score);
         DrawTextRect(g, rhythmText, g_layout.hintLine, *g_smallFont, kColorTextMuted,
                      StringAlignmentFar);
@@ -454,11 +470,11 @@ void Render(Graphics& g, int width, int height)
         bool warningWhenActive;
     };
     const FlagPill flags[5] = {
-        {L"在位", snapshot.present, false},
-        {L"可用", snapshot.pose_usable, false},
-        {L"前倾", snapshot.leaning, true},
-        {L"低头", snapshot.head_down, true},
-        {L"僵硬", snapshot.stiff, true}
+        {EdgeGlow_Text(L"在位", L"Present"), snapshot.present, false},
+        {EdgeGlow_Text(L"可用", L"Usable"), snapshot.pose_usable, false},
+        {EdgeGlow_Text(L"前倾", L"Leaning"), snapshot.leaning, true},
+        {EdgeGlow_Text(L"低头", L"Head down"), snapshot.head_down, true},
+        {EdgeGlow_Text(L"僵硬", L"Stiff"), snapshot.stiff, true}
     };
     for (int i = 0; i < 5; ++i) {
         StatusLevel level = StatusLevel::Muted;
@@ -750,7 +766,8 @@ bool PreviewWindow_Init(HINSTANCE hInstance, SharedState* state)
     const int x = workArea.left + ((workArea.right - workArea.left) - width) / 2;
     const int y = workArea.top + ((workArea.bottom - workArea.top) - height) / 2;
 
-    g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kPreviewClass, L"EdgeGlow 姿态预览",
+    g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kPreviewClass,
+                             EdgeGlow_Text(L"EdgeGlow 姿态预览", L"EdgeGlow pose preview"),
                              WS_POPUP, x, y, width, height,
                              nullptr, nullptr, hInstance, nullptr);
     if (g_hwnd == nullptr) {

@@ -5,6 +5,7 @@
 #include "donation_window.h"
 #include "fatigue_fsm.h"
 #include "logger/logger.h"
+#include "localization.h"
 #include "resource.h"
 #include "tray_menu.h"
 
@@ -36,9 +37,9 @@ bool g_iconAdded = false;
 HICON g_trayIcon = nullptr;
 bool g_trayIconOwned = false;
 SharedState* g_state = nullptr;
-wchar_t g_statusText[128] = L"EdgeGlow 运行中";
+wchar_t g_statusText[128] = L"EdgeGlow";
 float g_lastScore = 0.0f;
-std::wstring g_lastPosture = L"等待采样";
+std::wstring g_lastPosture = L"";
 RuntimeStatus g_lastRuntime = RuntimeStatus::STARTING;
 bool g_lastMock = false;
 
@@ -301,9 +302,13 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     model.title = L"EdgeGlow";
     wchar_t subtitle[96] = {};
     if (paused) {
-        (void)swprintf(subtitle, 96, L"已暂停 · 疲劳度 %d%%", percent);
+        (void)swprintf(subtitle, 96,
+                       EdgeGlow_Text(L"已暂停 · 疲劳度 %d%%",
+                                     L"Paused · Fatigue %d%%"), percent);
     } else {
-        (void)swprintf(subtitle, 96, L"疲劳度 %d%% · %ls", percent,
+        (void)swprintf(subtitle, 96,
+                       EdgeGlow_Text(L"疲劳度 %d%% · %ls",
+                                     L"Fatigue %d%% · %ls"), percent,
                        g_lastPosture.c_str());
     }
     model.subtitle = subtitle;
@@ -333,7 +338,8 @@ void BuildTrayMenuModel(TrayMenuModel& model)
         model.items.push_back(item);
     };
 
-    addCommand(EG_CMD_OPEN_PANEL, L"打开状态面板", L"", false);
+    addCommand(EG_CMD_OPEN_PANEL,
+               EdgeGlow_Text(L"打开状态面板", L"Open status panel"), L"", false);
     addSeparator();
 
     if (paused) {
@@ -342,24 +348,37 @@ void BuildTrayMenuModel(TrayMenuModel& model)
                 ? g_pauseUntilTicks.load() - NowTicks()
                 : 0LL;
         wchar_t detail[32] = {};
-        (void)swprintf(detail, 32, L"剩余 %02lld:%02lld",
+        (void)swprintf(detail, 32,
+                       EdgeGlow_Text(L"剩余 %02lld:%02lld",
+                                     L"%02lld:%02lld left"),
                        remaining / 60, remaining % 60);
-        addCommand(EG_CMD_RESUME, L"恢复提醒", detail, false);
+        addCommand(EG_CMD_RESUME,
+                   EdgeGlow_Text(L"恢复提醒", L"Resume reminders"),
+                   detail, false);
     } else {
-        addCommand(EG_CMD_PAUSE_30, L"暂停提醒", L"30 分钟", false);
+        addCommand(EG_CMD_PAUSE_30,
+                   EdgeGlow_Text(L"暂停提醒", L"Pause reminders"),
+                   EdgeGlow_Text(L"30 分钟", L"30 minutes"), false);
     }
 
     addSeparator();
-    addCommand(EG_CMD_CALIBRATE, L"校准标准坐姿", L"", false);
-    addCommand(EG_CMD_RESET, L"重置当前疲劳值", L"", false);
+    addCommand(EG_CMD_CALIBRATE,
+               EdgeGlow_Text(L"校准标准坐姿", L"Calibrate posture"), L"", false);
+    addCommand(EG_CMD_RESET,
+               EdgeGlow_Text(L"重置当前疲劳值", L"Reset fatigue"), L"", false);
     addSeparator();
-    addCommand(EG_CMD_AUTOSTART, L"开机自动启动", L"", IsAutoStartEnabled());
+    addCommand(EG_CMD_AUTOSTART,
+               EdgeGlow_Text(L"开机自动启动", L"Start at login"), L"",
+               IsAutoStartEnabled());
     addSeparator();
-    addCommand(EG_CMD_DONATE, L"支持捐赠", L"微信二维码", false);
-    addCommand(EG_CMD_GITHUB_STAR, L"关注项目", L"GitHub Star", false);
-    addCommand(EG_CMD_REPORT_BUG, L"反馈问题", L"提交 Bug", false);
+    addCommand(EG_CMD_DONATE,
+               EdgeGlow_Text(L"支持捐赠", L"Support"), L"WeChat QR", false);
+    addCommand(EG_CMD_GITHUB_STAR,
+               EdgeGlow_Text(L"关注项目", L"Star on GitHub"), L"GitHub", false);
+    addCommand(EG_CMD_REPORT_BUG,
+               EdgeGlow_Text(L"反馈问题", L"Report a bug"), L"GitHub Issues", false);
     addSeparator();
-    addCommand(EG_CMD_EXIT, L"退出", L"", false);
+    addCommand(EG_CMD_EXIT, EdgeGlow_Text(L"退出", L"Exit"), L"", false);
 }
 
 void ShowTrayMenu(HWND hwnd)
@@ -646,12 +665,16 @@ void Tray_UpdateStatusText(float score, const wchar_t* posture,
                            RuntimeStatus runtime, bool mock_mode)
 {
     g_lastScore = score;
-    g_lastPosture = posture != nullptr ? posture : L"未知";
+    g_lastPosture = posture != nullptr
+                        ? posture
+                        : EdgeGlow_Text(L"未知", L"Unknown");
     g_lastRuntime = runtime;
     g_lastMock = mock_mode;
     const int percent = static_cast<int>(score > 0.0f ? score : 0.0f);
-    (void)swprintf(g_statusText, 128, L"EdgeGlow | 疲劳度: %d%% | 姿态: %ls | %ls%ls",
-                   percent, posture != nullptr ? posture : L"未知",
+    (void)swprintf(g_statusText, 128,
+                   EdgeGlow_Text(L"EdgeGlow | 疲劳度: %d%% | 姿态: %ls | %ls%ls",
+                                 L"EdgeGlow | Fatigue: %d%% | Posture: %ls | %ls%ls"),
+                   percent, posture != nullptr ? posture : EdgeGlow_Text(L"未知", L"Unknown"),
                    RuntimeStatusText(runtime), mock_mode ? L" | MOCK" : L"");
     RefreshTooltip();
 }

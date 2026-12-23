@@ -1,6 +1,7 @@
 #include "donation_window.h"
 
 #include "logger/logger.h"
+#include "localization.h"
 #include "resource.h"
 
 #include <objbase.h>
@@ -187,7 +188,8 @@ void Render(Graphics& g, int width, int height)
     g.FillRectangle(&background, 0, 0, width, height);
 
     const RectF titleRect(SF(24.0f), SF(16.0f), SF(340.0f), SF(36.0f));
-    DrawText(g, L"支持 EdgeGlow", titleRect, *g_titleFont, kColorTextPrimary);
+    DrawText(g, EdgeGlow_Text(L"支持 EdgeGlow", L"Support EdgeGlow"),
+             titleRect, *g_titleFont, kColorTextPrimary);
 
     const float closeX = static_cast<float>(width) - SF(48.0f);
     const RectF closeRect(closeX, SF(14.0f), SF(34.0f), SF(34.0f));
@@ -221,17 +223,20 @@ void Render(Graphics& g, int width, int height)
         const float qrY = SF(88.0f);
         const RectF missing(qrX, qrY, qrSize, qrSize);
         FillRoundRect(g, missing, SF(10.0f), kColorBgBottom);
-        DrawText(g, L"二维码加载失败", missing, *g_textFont,
+        DrawText(g, EdgeGlow_Text(L"二维码加载失败", L"QR code could not be loaded"),
+                 missing, *g_textFont,
                  kColorTextSecondary, StringAlignmentCenter);
     }
 
     const RectF hint(SF(48.0f), SF(400.0f),
                      static_cast<float>(width) - SF(96.0f), SF(52.0f));
-    DrawText(g, L"使用微信扫码，为 EdgeGlow 表达支持",
+    DrawText(g, EdgeGlow_Text(L"使用微信扫码，为 EdgeGlow 表达支持",
+                              L"Scan with WeChat to support EdgeGlow"),
              hint, *g_textFont, kColorTextPrimary, StringAlignmentCenter);
     const RectF note(SF(48.0f), SF(446.0f),
                      static_cast<float>(width) - SF(96.0f), SF(28.0f));
-    DrawText(g, L"捐赠完全自愿，不影响任何功能",
+    DrawText(g, EdgeGlow_Text(L"捐赠完全自愿，不影响任何功能",
+                              L"Donations are optional and do not affect features"),
              note, *g_smallFont, kColorTextSecondary, StringAlignmentCenter);
 }
 
@@ -385,7 +390,8 @@ bool DonationWindow_Init(HINSTANCE hInstance)
     const int x = workArea.left + ((workArea.right - workArea.left) - width) / 2;
     const int y = workArea.top + ((workArea.bottom - workArea.top) - height) / 2;
     g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kDonationClass,
-                             L"EdgeGlow 支持与捐赠", WS_POPUP,
+                             EdgeGlow_Text(L"EdgeGlow 支持与捐赠",
+                                           L"Support EdgeGlow"), WS_POPUP,
                              x, y, width, height,
                              nullptr, nullptr, hInstance, nullptr);
     if (g_hwnd == nullptr) {

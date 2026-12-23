@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "inference.h"
+#include "localization.h"
 
 #include <atomic>
 #include <stdint.h>
@@ -118,38 +119,38 @@ inline bool IsMockBuild()
 inline const wchar_t* AppStateText(AppState state)
 {
     switch (state) {
-    case AppState::NORMAL_WORK:        return L"正常";
-    case AppState::SLOUCHING:          return L"不良姿态";
-    case AppState::AWAY_RESTING:       return L"离开恢复";
-    case AppState::PAUSED_MANUAL:      return L"手动暂停";
-    case AppState::PAUSED_MEETING:     return L"会议占用";
-    case AppState::PAUSED_SYSTEM:      return L"系统挂起";
-    case AppState::LOW_LIGHT_FALLBACK: return L"暗光计时";
-    default:                           return L"未知";
+    case AppState::NORMAL_WORK:        return EdgeGlow_Text(L"正常", L"Normal");
+    case AppState::SLOUCHING:          return EdgeGlow_Text(L"不良姿态", L"Poor posture");
+    case AppState::AWAY_RESTING:       return EdgeGlow_Text(L"离开恢复", L"Away / resting");
+    case AppState::PAUSED_MANUAL:      return EdgeGlow_Text(L"手动暂停", L"Manually paused");
+    case AppState::PAUSED_MEETING:     return EdgeGlow_Text(L"会议占用", L"Meeting / camera occupied");
+    case AppState::PAUSED_SYSTEM:      return EdgeGlow_Text(L"系统挂起", L"System suspended");
+    case AppState::LOW_LIGHT_FALLBACK: return EdgeGlow_Text(L"暗光计时", L"Low-light timing");
+    default:                           return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }
 
 inline const wchar_t* RuntimeStatusText(RuntimeStatus status)
 {
     switch (status) {
-    case RuntimeStatus::STARTING:        return L"启动中";
-    case RuntimeStatus::RUNNING:         return L"运行中";
-    case RuntimeStatus::CAMERA_ERROR:    return L"摄像头异常";
-    case RuntimeStatus::MODEL_ERROR:     return L"模型异常";
-    case RuntimeStatus::INFERENCE_ERROR: return L"推理异常";
-    case RuntimeStatus::STOPPED:         return L"已停止";
-    default:                             return L"未知";
+    case RuntimeStatus::STARTING:        return EdgeGlow_Text(L"启动中", L"Starting");
+    case RuntimeStatus::RUNNING:         return EdgeGlow_Text(L"运行中", L"Running");
+    case RuntimeStatus::CAMERA_ERROR:    return EdgeGlow_Text(L"摄像头异常", L"Camera error");
+    case RuntimeStatus::MODEL_ERROR:      return EdgeGlow_Text(L"模型异常", L"Model error");
+    case RuntimeStatus::INFERENCE_ERROR:  return EdgeGlow_Text(L"推理异常", L"Inference error");
+    case RuntimeStatus::STOPPED:          return EdgeGlow_Text(L"已停止", L"Stopped");
+    default:                              return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }
 
 inline const wchar_t* CalibStatusText(int status)
 {
     switch (status) {
-    case 0:  return L"未校准";
-    case 1:  return L"等待采样...";
-    case 2:  return L"校准成功";
-    case 3:  return L"校准失败：未检测到有效姿态";
-    case 4:  return L"校准失败：配置写入失败";
-    default: return L"未知";
+    case 0:  return EdgeGlow_Text(L"未校准", L"Not calibrated");
+    case 1:  return EdgeGlow_Text(L"等待采样...", L"Waiting for sample...");
+    case 2:  return EdgeGlow_Text(L"校准成功", L"Calibration successful");
+    case 3:  return EdgeGlow_Text(L"校准失败：未检测到有效姿态", L"Calibration failed: no valid pose");
+    case 4:  return EdgeGlow_Text(L"校准失败：配置写入失败", L"Calibration failed: config write error");
+    default: return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }

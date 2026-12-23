@@ -1,0 +1,84 @@
+# EdgeGlow
+
+简体中文 | [English](README.md)
+
+EdgeGlow 是一款 Windows 桌面久坐与姿态提醒工具。它在本地读取摄像头画面并结合 ONNX Runtime 姿态检测，在连续工作或姿态不良时通过屏幕边缘柔和提示提醒休息。
+
+**平台：** Windows 10 / 11 x64  
+**当前版本：** 1.1.0  
+**许可证：** [MIT](LICENSE)
+
+## 特性
+
+- 本地 MoveNet Lightning 姿态检测
+- 50 分钟工作 / 10 分钟休息提醒节律
+- 多显示器边缘红光与全屏应用保护
+- 姿态校准与实时姿态预览
+- 原生深色 Windows 界面
+- 当日工作与休息统计
+- 摄像头画面仅在本地处理，不上传
+- 提供安装版与便携版
+
+## 下载
+
+从 [GitHub Releases](https://github.com/Lee-shihao/EdgeGlow/releases) 下载最新 Windows 版本：
+
+- `EdgeGlow-Setup-1.1.0.exe`：标准安装版
+- `EdgeGlow-Portable-1.1.0.exe`：免安装便携版
+
+## 快速开始
+
+1. 启动 EdgeGlow。
+2. 通过系统托盘打开应用。
+3. 以舒适、正直的坐姿完成一次校准。
+4. 如果姿态识别不稳定，调整摄像头位置或环境光照。
+
+应用会根据 Windows 用户界面语言自动使用简体中文或英语。
+
+## 隐私
+
+EdgeGlow 在本地处理摄像头采样，不上传、不保存原始画面。配置与日志保存在当前 Windows 用户的本地应用数据目录。
+
+## 源码构建
+
+环境要求：
+
+- CMake 3.20+
+- C++17 编译器
+- Windows SDK
+- 仓库已包含 ONNX Runtime 文件
+- 模型文件位于 `models/movenet_lightning.onnx`
+
+```powershell
+cmake -S . -B build-real -G "MinGW Makefiles" `
+  -DCMAKE_C_COMPILER="<mingw-w64>\bin\gcc.exe" `
+  -DCMAKE_CXX_COMPILER="<mingw-w64>\bin\g++.exe"
+cmake --build build-real
+```
+
+生成安装版和便携版：
+
+```powershell
+cmake --build build-real --target edgeglow-package
+```
+
+## 参与贡献
+
+欢迎反馈问题与功能建议：
+
+- [提交 Bug](https://github.com/Lee-shihao/EdgeGlow/issues/new/choose)
+- [在 GitHub 上关注项目](https://github.com/Lee-shihao/EdgeGlow)
+
+## 支持
+
+EdgeGlow 免费开源，捐赠完全自愿：
+
+<p align="center">
+  <img src="assets/wechat-donate.jpg" alt="微信捐赠二维码" width="280">
+</p>
+
+## 文档
+
+- [English README](README.md)
+- [详细设计](docs/EdgeGlow_Detailed_Design.md)
+- [项目计划](docs/EdgeGlow_Windows_Native_Project_Plan.md)

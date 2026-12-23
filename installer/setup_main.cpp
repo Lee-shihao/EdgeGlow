@@ -6,6 +6,7 @@
 
 #include "setup_resource.h"
 #include "version.h"
+#include "../src/localization.h"
 
 #include <windows.h>
 #include <windowsx.h>
@@ -202,11 +203,12 @@ bool EnsureDir(const std::wstring& path)
 bool ValidateInstallPath(const std::wstring& path, std::wstring& error)
 {
     if (path.size() < 3) {
-        error = L"安装路径不能为空或过短。";
+        error = EdgeGlow_Text(L"安装路径不能为空或过短。",
+                              L"Install path is empty or too short.");
         return false;
     }
     if (path.size() > MAX_PATH - 64) {
-        error = L"安装路径过长。";
+        error = EdgeGlow_Text(L"安装路径过长。", L"Install path is too long.");
         return false;
     }
     bool hasColon = false;
@@ -214,18 +216,21 @@ bool ValidateInstallPath(const std::wstring& path, std::wstring& error)
         const wchar_t ch = path[i];
         if (ch == L':') {
             if (i != 1 || hasColon) {
-                error = L"安装路径包含非法字符 ':'。";
+                error = EdgeGlow_Text(L"安装路径包含非法字符 ':'。",
+                                      L"Install path contains an invalid ':' character.");
                 return false;
             }
             hasColon = true;
         } else if (ch == L'<' || ch == L'>' || ch == L'"' || ch == L'|' ||
                    ch == L'?' || ch == L'*') {
-            error = L"安装路径包含非法字符。";
+            error = EdgeGlow_Text(L"安装路径包含非法字符。",
+                                  L"Install path contains invalid characters.");
             return false;
         }
     }
     if (!hasColon) {
-        error = L"请输入完整路径（例如 C:\\...）。";
+        error = EdgeGlow_Text(L"请输入完整路径（例如 C:\\...）。",
+                              L"Enter a complete path (for example C:\\...).");
         return false;
     }
     return true;
@@ -435,11 +440,11 @@ bool ExtractPayload(const std::vector<PayloadEntry>& entries, const std::wstring
         const std::wstring dest = JoinPath(installDir, entry.name);
         const size_t slash = dest.find_last_of(L"\\/");
         if (slash != std::wstring::npos && !EnsureDir(dest.substr(0, slash))) {
-            error = L"无法创建目录：" + dest.substr(0, slash);
+            error = EdgeGlow_Text(L"无法创建目录：", L"Cannot create directory: ") + dest.substr(0, slash);
             return false;
         }
         if (!WriteFileAtomic(dest, entry.data.data(), entry.data.size())) {
-            error = L"无法写入文件：" + entry.name;
+            error = EdgeGlow_Text(L"无法写入文件：", L"Cannot write file: ") + entry.name;
             return false;
         }
         outBytes += entry.data.size();
@@ -510,7 +515,8 @@ bool CreateShortcut(const std::wstring& linkPath, const std::wstring& targetExe,
     link->SetPath(targetExe.c_str());
     link->SetWorkingDirectory(workingDir.c_str());
     link->SetIconLocation(targetExe.c_str(), 0);
-    link->SetDescription(L"EdgeGlow 坐姿疲劳提醒");
+    link->SetDescription(EdgeGlow_Text(L"EdgeGlow 坐姿疲劳提醒",
+                                       L"EdgeGlow posture and fatigue reminder"));
     IPersistFile* persist = nullptr;
     const bool ok = SUCCEEDED(link->QueryInterface(IID_IPersistFile,
                                                    reinterpret_cast<void**>(&persist))) &&
@@ -624,7 +630,8 @@ bool Install(const Options& opt, std::wstring& message)
 {
     std::vector<PayloadEntry> entries;
     if (!LoadEmbeddedPayload(entries) || entries.empty()) {
-        message = L"安装程序内嵌文件损坏，无法继续。";
+        message = EdgeGlow_Text(L"安装程序内嵌文件损坏，无法继续。",
+                                L"Setup payload is damaged. Cannot continue.");
         return false;
     }
     const std::wstring installDir = opt.installDir;
@@ -636,7 +643,7 @@ bool Install(const Options& opt, std::wstring& message)
     const std::wstring targetExe = JoinPath(installDir, kExeName);
     StopRunningApp(targetExe);
     if (!EnsureDir(installDir)) {
-        message = L"无法创建安装目录：" + installDir;
+        message = EdgeGlow_Text(L"无法创建安装目录：", L"Cannot create install directory: ") + installDir;
         return false;
     }
 
@@ -664,11 +671,13 @@ bool Install(const Options& opt, std::wstring& message)
         }
     }
     if (!copied) {
-        message = L"无法安装卸载程序（文件被占用），请关闭其他 EdgeGlow 窗口后重试。";
+        message = EdgeGlow_Text(L"无法安装卸载程序（文件被占用），请关闭其他 EdgeGlow 窗口后重试。",
+                                L"Cannot install the uninstaller because it is in use. Close EdgeGlow and retry.");
         return false;
     }
     if (!CreateShortcut(StartMenuShortcutPath(), targetExe, installDir)) {
-        message = L"无法创建开始菜单快捷方式。";
+        message = EdgeGlow_Text(L"无法创建开始菜单快捷方式。",
+                                L"Cannot create the Start menu shortcut.");
         return false;
     }
     if (opt.desktopShortcut) {
@@ -694,7 +703,8 @@ bool Install(const Options& opt, std::wstring& message)
         RegWriteDword(key, kValueAutoStart, opt.autoStart ? 1 : 0);
         RegCloseKey(key);
     }
-    message = L"EdgeGlow " EDGEGLOW_VERSION_TEXT L" 已安装到：\r\n" + installDir;
+    message = EdgeGlow_Text(L"EdgeGlow " EDGEGLOW_VERSION_TEXT L" 已安装到：\r\n",
+                            L"EdgeGlow " EDGEGLOW_VERSION_TEXT L" was installed to:\r\n") + installDir;
     return true;
 }
 
@@ -745,7 +755,8 @@ bool Uninstall(std::wstring& message)
         installDir = slash == std::wstring::npos ? std::wstring() : self.substr(0, slash);
     }
     if (installDir.empty()) {
-        message = L"无法确定安装目录。";
+        message = EdgeGlow_Text(L"无法确定安装目录。",
+                                L"Cannot determine the install directory.");
         return false;
     }
     StopRunningApp(JoinPath(installDir, kExeName));
@@ -761,7 +772,8 @@ bool Uninstall(std::wstring& message)
     }
     RegDeleteTreeW(HKEY_CURRENT_USER, kUninstallKey);
     ScheduleDirectoryRemoval(installDir, GetCurrentProcessId());
-    message = L"EdgeGlow 已成功卸载。";
+    message = EdgeGlow_Text(L"EdgeGlow 已成功卸载。",
+                            L"EdgeGlow was removed successfully.");
     return true;
 }
 
@@ -770,19 +782,22 @@ bool RunPortable(std::wstring& message)
     // 串行化便携启动器，避免连续双击时两个启动器同时解压造成文件冲突。
     NamedMutex launcher(L"Local\\EdgeGlow.PortableLauncher", 15000);
     if (!launcher.owned) {
-        message = L"便携版正在初始化，请稍后重试。";
+        message = EdgeGlow_Text(L"便携版正在初始化，请稍后重试。",
+                                L"Portable mode is initializing. Please retry.");
         return false;
     }
 
     const uint8_t* payloadData = nullptr;
     size_t payloadSize = 0;
     if (!GetEmbeddedPayloadView(payloadData, payloadSize)) {
-        message = L"便携包内嵌文件损坏，无法运行。";
+        message = EdgeGlow_Text(L"便携包内嵌文件损坏，无法运行。",
+                                L"Portable payload is damaged. Cannot run.");
         return false;
     }
     const std::wstring dir = PortableDir();
     if (dir.empty() || !EnsureDir(dir)) {
-        message = L"无法创建便携运行目录。";
+        message = EdgeGlow_Text(L"无法创建便携运行目录。",
+                                L"Cannot create the portable runtime directory.");
         return false;
     }
     const std::wstring marker = JoinPath(dir, L"portable.version");
@@ -794,7 +809,8 @@ bool RunPortable(std::wstring& message)
     if (!upToDate) {
         std::vector<PayloadEntry> entries;
         if (!ParsePayload(payloadData, payloadSize, entries) || entries.empty()) {
-            message = L"便携包内嵌文件损坏，无法运行。";
+            message = EdgeGlow_Text(L"便携包内嵌文件损坏，无法运行。",
+                                    L"Portable payload is damaged. Cannot run.");
             return false;
         }
         StopRunningApp(targetExe);
@@ -807,13 +823,15 @@ bool RunPortable(std::wstring& message)
         if (!WriteFileAtomic(marker,
                              reinterpret_cast<const uint8_t*>(expectedMarker.data()),
                              expectedMarker.size())) {
-            message = L"无法写入便携版版本标记。";
+            message = EdgeGlow_Text(L"无法写入便携版版本标记。",
+                                    L"Cannot write the portable version marker.");
             return false;
         }
     }
     ShellExecuteW(nullptr, L"open", targetExe.c_str(), L"--portable",
                   dir.c_str(), SW_SHOWNORMAL);
-    message = L"EdgeGlow 便携版已启动。";
+    message = EdgeGlow_Text(L"EdgeGlow 便携版已启动。",
+                            L"EdgeGlow portable edition has started.");
     return true;
 }
 
@@ -940,17 +958,23 @@ void Render(Graphics& g, int width, int height)
             delete iconBmp;
         }
     }
-    DrawText(g, install ? L"EdgeGlow 安装程序" : L"EdgeGlow 卸载程序",
+    DrawText(g, EdgeGlow_Text(
+                    install ? L"EdgeGlow 安装程序" : L"EdgeGlow 卸载程序",
+                    install ? L"EdgeGlow Setup" : L"EdgeGlow Uninstaller"),
              RectF(m + 52, 20, 300, 24), g_state.titleFont, kTextPrimary);
-    DrawText(g, install ? L"EdgeGlow " EDGEGLOW_VERSION_TEXT L" · 坐姿疲劳提醒"
-                        : L"移除 EdgeGlow " EDGEGLOW_VERSION_TEXT,
+    DrawText(g, install
+                    ? EdgeGlow_Text(L"EdgeGlow " EDGEGLOW_VERSION_TEXT L" · 坐姿疲劳提醒",
+                                    L"EdgeGlow " EDGEGLOW_VERSION_TEXT L" · posture reminder")
+                    : EdgeGlow_Text(L"移除 EdgeGlow " EDGEGLOW_VERSION_TEXT,
+                                    L"Remove EdgeGlow " EDGEGLOW_VERSION_TEXT),
              RectF(m + 52, 44, 300, 20), g_state.smallFont, kTextSecondary);
 
     Pen divider(Color(255, 43, 47, 58), 1.0f);
     g.DrawLine(&divider, m, 84.0f, w - m, 84.0f);
 
     if (install) {
-        DrawText(g, L"安装位置", RectF(m, 104, 200, 20), g_state.labelFont, kTextSecondary);
+        DrawText(g, EdgeGlow_Text(L"安装位置", L"Install location"),
+                 RectF(m, 104, 200, 20), g_state.labelFont, kTextSecondary);
         SolidBrush inputBg(kInputBg);
         FillRoundRect(g, g_state.rects[HitPath], 8.0f, &inputBg);
         Pen inputBorder(g_state.pathFocused ? kAccentA : kCardBorder, 1.2f);
@@ -960,18 +984,23 @@ void Render(Graphics& g, int width, int height)
                  RectF(g_state.rects[HitPath].X + 10, g_state.rects[HitPath].Y,
                        g_state.rects[HitPath].Width - 20, g_state.rects[HitPath].Height),
                  g_state.bodyFont, kTextPrimary);
-        DrawButton(g, g_state.rects[HitBrowse], L"浏览", false,
+        DrawButton(g, g_state.rects[HitBrowse],
+                   EdgeGlow_Text(L"浏览", L"Browse"), false,
                    g_state.hover == HitBrowse && g_state.phase == Phase::Ready,
                    g_state.phase == Phase::Ready);
 
-        DrawCheckBox(g, g_state.rects[HitDesktop], L"创建桌面快捷方式",
+        DrawCheckBox(g, g_state.rects[HitDesktop],
+                     EdgeGlow_Text(L"创建桌面快捷方式", L"Create desktop shortcut"),
                      g_state.desktopChecked, g_state.hover == HitDesktop);
-        DrawCheckBox(g, g_state.rects[HitAutoStart], L"开机自动启动",
+        DrawCheckBox(g, g_state.rects[HitAutoStart],
+                     EdgeGlow_Text(L"开机自动启动", L"Start at login"),
                      g_state.autoStartChecked, g_state.hover == HitAutoStart);
-        DrawText(g, L"无需管理员权限 · 可在「设置 → 应用」中随时卸载",
+        DrawText(g, EdgeGlow_Text(L"无需管理员权限 · 可在「设置 → 应用」中随时卸载",
+                                  L"No administrator required · uninstall from Settings"),
                  RectF(m, 222, w - 2 * m, 20), g_state.smallFont, kTextMuted);
     } else {
-        DrawText(g, L"将卸载以下位置的程序及快捷方式、开机启动项：",
+        DrawText(g, EdgeGlow_Text(L"将卸载以下位置的程序及快捷方式、开机启动项：",
+                                  L"The following app, shortcuts, and startup entry will be removed:"),
                  RectF(m, 102, w - 2 * m, 24), g_state.bodyFont, kTextPrimary);
         SolidBrush inputBg(kInputBg);
         FillRoundRect(g, g_state.rects[HitPath], 8.0f, &inputBg);
@@ -982,7 +1011,8 @@ void Render(Graphics& g, int width, int height)
                  RectF(g_state.rects[HitPath].X + 10, g_state.rects[HitPath].Y,
                        g_state.rects[HitPath].Width - 20, g_state.rects[HitPath].Height),
                  g_state.bodyFont, kTextSecondary);
-        DrawText(g, L"此操作不可撤销，请确认后继续。",
+        DrawText(g, EdgeGlow_Text(L"此操作不可撤销，请确认后继续。",
+                                  L"This action cannot be undone. Confirm to continue."),
                  RectF(m, 188, w - 2 * m, 20), g_state.smallFont, kTextMuted);
     }
 
@@ -1005,16 +1035,27 @@ void Render(Graphics& g, int width, int height)
                     RectF(m, 268, w - 2 * m, 74), g_state.smallFont, statusColor);
 
     if (install && g_state.phase == Phase::Done) {
-        DrawCheckBox(g, g_state.rects[HitLaunch], L"安装完成后启动 EdgeGlow",
+        DrawCheckBox(g, g_state.rects[HitLaunch],
+                     EdgeGlow_Text(L"安装完成后启动 EdgeGlow",
+                                   L"Launch EdgeGlow after setup"),
                      g_state.launchChecked, g_state.hover == HitLaunch);
     }
 
     const bool busy = g_state.phase == Phase::Busy;
-    const wchar_t* actionLabel = busy ? L"请稍候..." :
-        (g_state.phase == Phase::Failed ? L"重试" :
-         (g_state.phase == Phase::Done ? L"完成" :
-          (install ? L"立即安装" : (g_state.uninstallArmed ? L"再次点击确认卸载" : L"立即卸载"))));
-    DrawButton(g, g_state.rects[HitCancel], L"取消", false,
+    const wchar_t* actionLabel = busy
+        ? EdgeGlow_Text(L"请稍候...", L"Please wait...")
+        : (g_state.phase == Phase::Failed
+               ? EdgeGlow_Text(L"重试", L"Retry")
+               : (g_state.phase == Phase::Done
+                      ? EdgeGlow_Text(L"完成", L"Finish")
+                      : (install
+                             ? EdgeGlow_Text(L"立即安装", L"Install")
+                             : (g_state.uninstallArmed
+                                    ? EdgeGlow_Text(L"再次点击确认卸载",
+                                                    L"Click again to confirm")
+                                    : EdgeGlow_Text(L"立即卸载", L"Uninstall")))));
+    DrawButton(g, g_state.rects[HitCancel],
+               EdgeGlow_Text(L"取消", L"Cancel"), false,
                g_state.hover == HitCancel, !busy);
     DrawButton(g, g_state.rects[HitAction], actionLabel, true,
                g_state.hover == HitAction, !busy);
@@ -1125,13 +1166,15 @@ void RunAction()
     if (!install && !g_state.uninstallArmed) {
         g_state.uninstallArmed = true;
         g_state.armTick = GetTickCount64();
-        SetStatus(L"请再次点击「再次点击确认卸载」以继续。", g_state.progress);
+        SetStatus(EdgeGlow_Text(L"请再次点击「再次点击确认卸载」以继续。",
+                                L"Click \"Uninstall\" again to confirm."),
+                  g_state.progress);
         return;
     }
     g_state.uninstallArmed = false;
     g_state.pathFocused = false;
     g_state.phase = Phase::Busy;
-    SetStatus(L"正在准备...", 0);
+    SetStatus(EdgeGlow_Text(L"正在准备...", L"Preparing..."), 0);
 
     bool ok = false;
     std::wstring message;
@@ -1140,12 +1183,12 @@ void RunAction()
         g_state.opt.desktopShortcut = g_state.desktopChecked;
         g_state.opt.autoStart = g_state.autoStartChecked;
         for (int p = 5; p <= 95; p += 30) {
-            SetStatus(L"正在安装，请稍候...", p);
+            SetStatus(EdgeGlow_Text(L"正在安装，请稍候...", L"Installing, please wait..."), p);
             Sleep(40);
         }
         ok = Install(g_state.opt, message);
     } else {
-        SetStatus(L"正在卸载，请稍候...", 50);
+        SetStatus(EdgeGlow_Text(L"正在卸载，请稍候...", L"Uninstalling, please wait..."), 50);
         ok = Uninstall(message);
     }
     g_state.phase = ok ? Phase::Done : Phase::Failed;
@@ -1165,9 +1208,11 @@ LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
             (g_state.opt.mode == Mode::Install) ? DefaultInstallDir()
                                                 : g_state.opt.installDir;
         if (g_state.opt.mode != Mode::Install) {
-            SetStatus(L"确认要卸载 EdgeGlow 吗？", 0);
+            SetStatus(EdgeGlow_Text(L"确认要卸载 EdgeGlow 吗？",
+                                    L"Confirm EdgeGlow uninstall?"), 0);
         } else {
-            SetStatus(L"准备就绪，点击「立即安装」开始。", 0);
+            SetStatus(EdgeGlow_Text(L"准备就绪，点击「立即安装」开始。",
+                                    L"Ready. Click Install to continue."), 0);
         }
         BuildHitRects();
         const int radius = 14;
@@ -1301,7 +1346,8 @@ LRESULT CALLBACK SetupWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPa
     case WM_TIMER:
         if (g_state.uninstallArmed && GetTickCount64() - g_state.armTick > 5000) {
             g_state.uninstallArmed = false;
-            SetStatus(L"确认要卸载 EdgeGlow 吗？", 0);
+            SetStatus(EdgeGlow_Text(L"确认要卸载 EdgeGlow 吗？",
+                                    L"Confirm EdgeGlow uninstall?"), 0);
         }
         return 0;
     case WM_NCHITTEST: {
