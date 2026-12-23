@@ -1,6 +1,7 @@
 #include "tray_win32.h"
 
 #include "config.h"
+#include "debug_dump.h"
 #include "diagnostics.h"
 #include "donation_window.h"
 #include "fatigue_fsm.h"
@@ -269,6 +270,7 @@ void CycleLogLevel()
 {
     const int next = ((int)Log_GetLevel() + 1) % 5;
     Log_SetLevel(static_cast<LogLevel>(next));
+    PresenceDump_SetLevel(next);
     (void)Config_SaveLogLevel(next);
     LOG_INFO(L"Log level changed to %ls", Log_GetLevelName());
 }

@@ -9,7 +9,8 @@
 // 原理：每次采样都是冷启动（打开设备 -> 读帧 -> 关闭），AE/AWB 从初始值
 // 重新收敛。只要连续两帧几乎不变，就说明已经稳定，可以采样了。
 // 若画面过曝（AE 未从高增益回落），不视为收敛，继续等到上限；超时后
-// 直接交帧，由 Presence 层判 UNKNOWN 冻结，不会污染状态机。
+// 直接交帧。在位判定不设「不确定」状态，画面质量异常由上层按二元结论
+// （有人/无人）处理。
 namespace CameraWarmup {
 
 constexpr int kMinFrames = 3;             // 至少读取帧数，保证传感器启动完成
@@ -21,9 +22,8 @@ constexpr float kColorStableDelta = 2.5f; // 相邻帧 RGB 均值稳定阈值（
 // 实测首帧延时约 560ms，打开流延时不应占用 AE 收敛预算。
 constexpr uint32_t kMaxMs = 1200;
 
-// 过曝阈值：与 Presence 层的 EG_PRESENCE_OVEREXPOSED_LUMA 同值。
-// 预热层更保守：luma >= 235 即不视为收敛，继续读帧等 AE 回落；
-// 到上限仍过曝则交帧，由 Presence 层判 UNKNOWN 冻结。
+// 过曝阈值：平均亮度高于此值视为 AE 尚未平稳（继续等回落）。
+// luma >= 235 即不视为收敛；到上限仍过曝则交帧。
 constexpr float kOverexposedLuma = 235.0f;
 
 constexpr int kGrid = 16;                 // 签名采样网格边长

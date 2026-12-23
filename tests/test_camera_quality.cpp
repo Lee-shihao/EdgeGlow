@@ -158,7 +158,7 @@ TEST_CASE(CameraWarmup_OverexposedTransientNotConverged)
     CHECK_TRUE(CameraWarmup::ShouldConverge(
         true, normal, normal, 5, CameraWarmup::kStableStreakRequired));
 
-    // 恰好等于阈值：仍视为过曝（与 Presence 层“> 235 判 UNKNOWN”一致）。
+    // 恰好等于阈值：仍视为过曝（与 Presence 层亮度上限 235 一致）。
     const auto boundary = UniformSignature(32, 32, 235, 235, 235);
     CHECK_FALSE(CameraWarmup::ShouldConverge(
         true, boundary, boundary, 5, CameraWarmup::kStableStreakRequired));

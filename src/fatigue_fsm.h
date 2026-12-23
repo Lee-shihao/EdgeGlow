@@ -59,12 +59,11 @@ void FatigueFSM_SetScore(FatigueFSM* fsm, float score);
 float FatigueFSM_GetScore(const FatigueFSM* fsm);
 const WorkLoad* FatigueFSM_GetLoad(const FatigueFSM* fsm);
 
-// 采样分级：把"确认无人"与"低置信/暗光/姿态不可用"分离，失败时保守输出 UNKNOWN。
+// 采样分级（兼容旧接口）：姿态可用视为 PRESENT，否则 ABSENT。
 PresenceResult FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma);
 
-// 以在位状态驱动工作负荷：PRESENT 增长、ABSENT 恢复、UNKNOWN 冻结。
+// 以在位状态驱动工作负荷：PRESENT 增长、ABSENT 恢复。
 // 姿态结果仅决定 FSM_NORMAL_WORK / FSM_SLOUCHING 与姿态附加负荷，不影响基础计时。
-// UNKNOWN 会中断连续确认计数（ABSENT-UNKNOWN-ABSENT 不等价于两次连续 ABSENT）。
 // dt 为采样周期（秒）。返回 false 表示入参非法。
 bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
                        const PostureFlags* posture, float dt, FsmState* out_state);

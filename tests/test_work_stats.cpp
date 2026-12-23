@@ -29,51 +29,21 @@ TEST_CASE(WorkStats_OnSampleAccumulatesByDt)
 
     WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 10.0f, false);
     WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, true, 20.0f, false);
-    WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 30.0f, false);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_ABSENT, false, 30.0f, false);
 
     CHECK_NEAR(stats.work_sec, 16.0f, 1e-5f);
     CHECK_NEAR(stats.poor_posture_sec, 8.0f, 1e-5f);
-    CHECK_NEAR(stats.current_streak_sec, 16.0f, 1e-5f);
     CHECK_NEAR(stats.longest_streak_sec, 16.0f, 1e-5f);
-    CHECK_NEAR(stats.rest_sec, 0.0f, 1e-5f);
+    CHECK_NEAR(stats.rest_sec, 8.0f, 1e-5f);
+    CHECK_NEAR(stats.current_streak_sec, 0.0f, 1e-5f);
     CHECK_EQ((int)stats.sample_count, 3);
     CHECK_EQ((int)stats.reminder_count, 0);
-    CHECK_NEAR(stats.unknown_sec, 8.0f, 1e-5f);
 
     // PRESENCE_ABSENT 打断连续在岗，计入休息。
     WorkStats_OnSample(&stats, 16.0f, PRESENCE_ABSENT, false, 0.0f, false);
-    CHECK_NEAR(stats.rest_sec, 16.0f, 1e-5f);
+    CHECK_NEAR(stats.rest_sec, 24.0f, 1e-5f);
     CHECK_NEAR(stats.current_streak_sec, 0.0f, 1e-5f);
     CHECK_NEAR(stats.longest_streak_sec, 16.0f, 1e-5f);
-    CHECK_NEAR(stats.unknown_sec, 0.0f, 1e-5f);
-}
-
-TEST_CASE(WorkStats_UnknownNeverCountsAsWorkOrRest)
-{
-    WorkStats stats;
-    WorkStats_Init(&stats);
-
-    // 长时间 UNKNOWN（>5 分钟）不计入工作/休息，并中断连续在岗段。
-    for (int i = 0; i < 4; ++i) {
-        WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 1.0f, false);
-    }
-    const float streakBefore = stats.current_streak_sec;
-    CHECK_NEAR(streakBefore, 32.0f, 1e-5f);
-
-    // 短 UNKNOWN 保留连续工作段，但 UNKNOWN 本身不累计时长。
-    WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 1.0f, false);
-    CHECK_NEAR(stats.current_streak_sec, streakBefore, 1e-5f);
-    CHECK_NEAR(stats.work_sec, streakBefore, 1e-5f);
-    CHECK_NEAR(stats.rest_sec, 0.0f, 1e-5f);
-
-    // 长 UNKNOWN 超过上限：连续工作段中断。
-    for (int i = 0; i < 40; ++i) {
-        WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 1.0f, false);
-    }
-    CHECK_NEAR(stats.current_streak_sec, 0.0f, 1e-5f);
-    CHECK_NEAR(stats.work_sec, streakBefore, 1e-5f);
-    CHECK_NEAR(stats.rest_sec, 0.0f, 1e-5f);
-    CHECK_NEAR(stats.longest_streak_sec, streakBefore, 1e-5f);
 }
 
 TEST_CASE(WorkStats_ReminderRisingEdgeAndReset)
@@ -92,8 +62,8 @@ TEST_CASE(WorkStats_ReminderRisingEdgeAndReset)
     WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 130.0f, false);
     CHECK_EQ((int)stats.reminder_count, 1);
 
-    // 唤醒/UNKNOWN 不会凭空触发新提醒。
-    WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 130.0f, false);
+    // 不带上升沿的样本不会凭空触发新提醒。
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 130.0f, false);
     CHECK_EQ((int)stats.reminder_count, 1);
 
     // 衰减后再次跨过 100 才再计一次。

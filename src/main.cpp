@@ -2,6 +2,7 @@
 
 #include "camera_mf.h"
 #include "config.h"
+#include "debug_dump.h"
 #include "donation_window.h"
 #include "fatigue_fsm.h"
 #include "fatigue_state.h"
@@ -155,11 +156,7 @@ void CalibrationAccumulator_Mean(const CalibrationAccumulator* acc,
 
 const wchar_t* PresenceText(PresenceState state)
 {
-    switch (state) {
-    case PRESENCE_PRESENT: return L"PRESENT";
-    case PRESENCE_ABSENT:  return L"ABSENT";
-    default:               return L"UNKNOWN";
-    }
+    return state == PRESENCE_PRESENT ? L"PRESENT" : L"ABSENT";
 }
 
 unsigned __stdcall WorkerThread(void* parameter)
@@ -344,6 +341,9 @@ unsigned __stdcall WorkerThread(void* parameter)
 
         SecureZeroMemory(keypoints, sizeof(keypoints));
         const double inferenceStart = SteadyNowMs();
+        // 调试留证（DEBUG/TRACE 级别）：在推理前保存实际用于判定的画面，
+        // 便于事后分析误判样本的关键点/亮度/画面特征。
+        const wchar_t* dumpedName = PresenceDump_SaveFrame(g_frame);
         const bool inferred = Inference_Run(g_frame, keypoints, nullptr);
         const float inferenceMs = static_cast<float>(SteadyNowMs() - inferenceStart);
         if (inferred) {
@@ -414,10 +414,12 @@ unsigned __stdcall WorkerThread(void* parameter)
 
         PoseDescriptor pose = {};
         Posture_ComputeDescriptor(keypoints, &pose);
-        const PresenceResult presence = Presence_Evaluate(keypoints, averageLuma);
+        const PresenceResult presence = Presence_Evaluate(keypoints);
         SecureZeroMemory(keypoints, sizeof(keypoints));
         const bool poseUsable = Posture_IsUsable(&pose);
-        const bool lowLight = !presence.image_usable;
+        // 画面可用性仅用于诊断/UI 提示（亮度是否在可用区间），不再参与在位判定。
+        const bool lowLight = averageLuma < EG_PRESENCE_MIN_SAMPLE_LUMA ||
+                              averageLuma > EG_PRESENCE_MAX_SAMPLE_LUMA;
 
         if (state->reset_request.exchange(false)) {
             FatigueFSM_Reset(&fsm);
@@ -536,12 +538,24 @@ unsigned __stdcall WorkerThread(void* parameter)
                  pose.avg_confidence, captureMs, inferenceMs);
 
         LOG_DEBUG(L"Sample: state=%d presence=%ls load=%.1f luma=%.1f conf=%.2f usable=%d W=%.3f D=%.3f "
-                  L"flags(L=%d H=%d S=%d) capMs=%.1f infMs=%.1f",
+                  L"flags(L=%d H=%d S=%d) capMs=%.1f infMs=%.1f dump=%ls "
+                  L"kp(nose=%.2f Lear=%.2f Rear=%.2f Lsh=%.2f Rsh=%.2f Lwr=%.2f Rwr=%.2f) "
+                  L"kpxy(nose=%.3f/%.3f Lear=%.3f/%.3f Rear=%.3f/%.3f "
+                  L"Lsh=%.3f/%.3f Rsh=%.3f/%.3f)",
+
                   (int)fsmState, PresenceText(presence.state), score, averageLuma,
                   pose.avg_confidence, poseUsable ? 1 : 0, pose.shoulder_width, pose.neck_dy,
                   postureFlags.leaning ? 1 : 0, postureFlags.head_down ? 1 : 0,
-                  postureFlags.static_posture ? 1 : 0, captureMs, inferenceMs);
-
+                  postureFlags.static_posture ? 1 : 0, captureMs, inferenceMs,
+                  dumpedName != nullptr ? dumpedName : L"-",
+                  displayKeypoints[0][2], displayKeypoints[1][2], displayKeypoints[2][2],
+                  displayKeypoints[3][2], displayKeypoints[4][2],
+                  displayKeypoints[5][2], displayKeypoints[6][2],
+                  displayKeypoints[0][1], displayKeypoints[0][0],
+                  displayKeypoints[1][1], displayKeypoints[1][0],
+                  displayKeypoints[2][1], displayKeypoints[2][0],
+                  displayKeypoints[3][1], displayKeypoints[3][0],
+                  displayKeypoints[4][1], displayKeypoints[4][0]);
         if (g_hwnd != nullptr) {
             (void)PostMessageW(g_hwnd, kStatusMessage, 0,
                                static_cast<LPARAM>(currentAppState));
@@ -574,7 +588,7 @@ void UpdateOverlayFrame()
     bool fullscreenBlocked = false;
 
     // 提醒带迟滞：由 WorkLoadEngine 的 reminder_active 决定触发/解除，
-    // 不因每次采样/UNKNOWN 重新计算，也不因离席恢复中短暂停顿而闪灭。
+    // 不因每次采样重新计算，也不因离席恢复中短暂停顿而闪灭。
     const bool wantReminder = reminderActive && !awayResting && !userPaused && !systemSuspended;
     const float scoreForGlow = score < 100.0f ? 100.0f : score;
 
@@ -771,12 +785,17 @@ int EdgeGlowMain(HINSTANCE hInstance)
 
     Config_Init();
     Log_SetLevel(static_cast<LogLevel>(Config_Get()->log_level));
+    PresenceDump_SetLevel(Config_Get()->log_level);
     LOG_INFO(L"EdgeGlow V%ls starting (build=%ls, launch=%ls)",
              EDGEGLOW_VERSION_TEXT, IsMockBuild() ? L"MOCK" : L"REAL",
              autostartLaunch ? L"autostart" : L"manual");
     LOG_INFO(L"Built-in rhythm: work=%ds rest=%ds",
              EG_WORK_DURATION_SEC, EG_REST_DURATION_SEC);
     LOG_INFO(L"Paths: ini=%ls log=%ls", Config_GetIniPath(), Log_GetCurrentFilePath());
+    if (PresenceDump_Enabled()) {
+        LOG_INFO(L"Presence dump enabled (debug log level): frames saved to %ls\\presence",
+                 Log_GetDirectory());
+    }
 
     EnableDpiAwareness();
 

@@ -37,6 +37,7 @@ add_executable(EdgeGlow WIN32
     src/work_stats.c
     src/logger/logger.cpp
     src/overlay_math.cpp
+    src/debug_dump.c
     src/preview_window.cpp
     src/donation_window.cpp
     src/localization.h
@@ -173,6 +174,7 @@ if(EDGEGLOW_BUILD_TESTS)
         tests/test_fatigue_state.cpp
         tests/test_work_stats.cpp
         tests/test_camera_quality.cpp
+        tests/test_debug_dump.cpp
         src/presence.c
         src/posture.c
         src/fatigue_fsm.c
@@ -183,6 +185,7 @@ if(EDGEGLOW_BUILD_TESTS)
         src/diagnostics.cpp
         src/video_convert.cpp
         src/overlay_math.cpp
+        src/debug_dump.c
     )
 
     set_target_properties(EdgeGlowTests PROPERTIES

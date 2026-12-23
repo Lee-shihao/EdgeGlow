@@ -269,7 +269,7 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
     //    计时从「首帧到达」起算：打开流与首帧延时（实测约 560ms）不应
     //    占用 AE 收敛预算。上限 kMaxMs 有界退出，不卡死。
     //    过曝帧（luma >= 235）不视为收敛，继续等 AE 回落；
-    //    到上限仍过曝则直接交帧，由 Presence 层判 UNKNOWN 冻结。
+    //    到上限仍过曝则直接交帧。
     {
     stage = L"read frames";
     const DWORD captureOpenTick = GetTickCount64();

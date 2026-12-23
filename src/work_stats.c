@@ -100,7 +100,6 @@ bool WorkStats_RollDay(WorkStats* stats, uint32_t today)
     stats->poor_posture_sec = 0.0f;
     stats->current_streak_sec = 0.0f;
     stats->longest_streak_sec = 0.0f;
-    stats->unknown_sec = 0.0f;
     stats->last_score = 0.0f;
     stats->reminder_count = 0;
     stats->sample_count = 0;
@@ -114,12 +113,7 @@ void WorkStats_OnSample(WorkStats* stats, float dt, PresenceState verdict,
         return;
     }
 
-    if (verdict == PRESENCE_ABSENT) {
-        stats->rest_sec += dt;
-        stats->current_streak_sec = 0.0f;
-        stats->unknown_sec = 0.0f;
-    } else if (verdict == PRESENCE_PRESENT) {
-        stats->unknown_sec = 0.0f;
+    if (verdict == PRESENCE_PRESENT) {
         stats->work_sec += dt;
         stats->current_streak_sec += dt;
         if (stats->current_streak_sec > stats->longest_streak_sec) {
@@ -129,12 +123,8 @@ void WorkStats_OnSample(WorkStats* stats, float dt, PresenceState verdict,
             stats->poor_posture_sec += dt;
         }
     } else {
-        // UNKNOWN：既不计工作也不计休息；长时间不可观测则中断连续工作段，
-        // 避免把摄像头故障区间统计成持续工作。
-        stats->unknown_sec += dt;
-        if (stats->unknown_sec >= EG_STREAK_UNKNOWN_BREAK_SEC) {
-            stats->current_streak_sec = 0.0f;
-        }
+        stats->rest_sec += dt;
+        stats->current_streak_sec = 0.0f;
     }
     ++stats->sample_count;
 
@@ -151,7 +141,6 @@ void WorkStats_OnReset(WorkStats* stats)
     }
     stats->last_score = 0.0f;
     stats->current_streak_sec = 0.0f;
-    stats->unknown_sec = 0.0f;
 }
 
 bool WorkStats_Load(WorkStats* stats)
@@ -213,7 +202,6 @@ bool WorkStats_Load(WorkStats* stats)
     stats->poor_posture_sec = poor;
     stats->current_streak_sec = streak;
     stats->longest_streak_sec = longest;
-    stats->unknown_sec = 0.0f;
     stats->last_score = lastScore;
     stats->reminder_count = reminders;
     stats->sample_count = samples;

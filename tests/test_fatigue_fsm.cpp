@@ -53,43 +53,17 @@ TEST_CASE(Presence_NormalSittingPresent)
     float kp[EG_KEYPOINT_COUNT][3];
     MakeDefaultKeypoints(kp);
 
-    const PresenceResult r = Presence_Evaluate(kp, 80.0f);
+    const PresenceResult r = Presence_Evaluate(kp);
     CHECK_EQ((int)r.state, (int)PRESENCE_PRESENT);
-    CHECK_TRUE(r.image_usable);
     CHECK_TRUE(r.confidence >= 0.5f && r.confidence <= 1.0f);
 }
 
-TEST_CASE(Presence_DarkImageIsUnknown)
+TEST_CASE(Presence_NullKeypointsIsAbsent)
 {
-    float kp[EG_KEYPOINT_COUNT][3];
-    MakeDefaultKeypoints(kp);
-
-    const PresenceResult r = Presence_Evaluate(kp, 8.0f);
-    CHECK_EQ((int)r.state, (int)PRESENCE_UNKNOWN);
-    CHECK_FALSE(r.image_usable);
-
-    // 亮度边界：恰好等于门槛仍可用；空关键点不确定。
-    CHECK_TRUE(Presence_Evaluate(kp, 10.0f).image_usable);
-    CHECK_EQ((int)Presence_Evaluate(nullptr, 80.0f).state, (int)PRESENCE_UNKNOWN);
+    CHECK_EQ((int)Presence_Evaluate(nullptr).state, (int)PRESENCE_ABSENT);
 }
 
-TEST_CASE(Presence_OverexposedImageIsUnknown)
-{
-    // 遮挡移开后 AE 把增益拉到最大，瞬间画面全白过曝：不能当作“画面可用”。
-    // 既不能判在位（关键点不可靠）也不能判离席（画面仍有内容），输出 UNKNOWN。
-    float kp[EG_KEYPOINT_COUNT][3] = {};
-    const PresenceResult r = Presence_Evaluate(kp, 245.0f);
-    CHECK_EQ((int)r.state, (int)PRESENCE_UNKNOWN);
-    CHECK_FALSE(r.image_usable);
-
-    // 阈值边界：恰好等于上限仍可用，超过则不可用。
-    float valid[EG_KEYPOINT_COUNT][3];
-    MakeDefaultKeypoints(valid);
-    CHECK_TRUE(Presence_Evaluate(valid, EG_PRESENCE_OVEREXPOSED_LUMA).image_usable);
-    CHECK_FALSE(Presence_Evaluate(valid, EG_PRESENCE_OVEREXPOSED_LUMA + 0.1f).image_usable);
-}
-
-TEST_CASE(Presence_TrueAbsentIsReliable)
+TEST_CASE(Presence_TrueAbsentIsAbsent)
 {
     float kp[EG_KEYPOINT_COUNT][3] = {};
     // 所有关键点置信度接近底噪（如日志中的真实离席 0.12~0.16）。
@@ -98,10 +72,29 @@ TEST_CASE(Presence_TrueAbsentIsReliable)
         for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
             kp[i][2] = conf;
         }
-        const PresenceResult r = Presence_Evaluate(kp, 60.0f);
-        CHECK_EQ((int)r.state, (int)PRESENCE_ABSENT);
-        CHECK_TRUE(r.image_usable);
+        CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
     }
+}
+
+TEST_CASE(Presence_CollapsedGhostKeypointsIsAbsentNotPresent)
+{
+    // 实测空椅上的“幻觉关键点”：置信度 0.29~0.49 超过存在阈值，
+    // 但位置全部塌缩到同一点（肩宽 ~0.006，离散度 ~0）。不能判为在位。
+    float kp[EG_KEYPOINT_COUNT][3];
+    MakeDefaultKeypoints(kp);
+    // 塌缩：所有头肩关键点坐标几乎重合
+    SetKeypoint(kp, 0, 0.500f, 0.500f, 0.39f);
+    SetKeypoint(kp, 3, 0.500f, 0.500f, 0.47f);
+    SetKeypoint(kp, 4, 0.500f, 0.500f, 0.49f);
+    SetKeypoint(kp, 5, 0.503f, 0.500f, 0.37f);
+    SetKeypoint(kp, 6, 0.503f, 0.500f, 0.32f);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
+
+    // 肩宽过小（< EG_PRESENCE_MIN_SHOULDER_WIDTH）同样不构成人体证据
+    MakeDefaultKeypoints(kp);
+    SetKeypoint(kp, 5, 0.55f, 0.49f, 0.90f);
+    SetKeypoint(kp, 6, 0.55f, 0.51f, 0.90f);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
 }
 
 TEST_CASE(Presence_OneSidedOcclusionNotAbsent)
@@ -111,24 +104,24 @@ TEST_CASE(Presence_OneSidedOcclusionNotAbsent)
     // 一侧肩部完全缺失：仍有另一侧肩部与头部证据 -> PRESENT。
     MakeDefaultKeypoints(kp);
     kp[5][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
 
     MakeDefaultKeypoints(kp);
     kp[6][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
 
     // 只有肩部证据、头部全低（如低头看键盘）：仍为 PRESENT。
     MakeDefaultKeypoints(kp);
     kp[0][2] = 0.05f;
     kp[3][2] = 0.05f;
     kp[4][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
 
     // 只有头部证据、双肩缺失或低置信：仍为 PRESENT，不因肩部不可见判离席。
     MakeDefaultKeypoints(kp);
     kp[5][2] = 0.05f;
     kp[6][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
 }
 
 TEST_CASE(Presence_WristDoesNotDecidePresence)
@@ -144,21 +137,20 @@ TEST_CASE(Presence_WristDoesNotDecidePresence)
     kp[6][2] = 0.05f;
     kp[9][2] = 0.95f;
     kp[10][2] = 0.95f;
-    const PresenceResult r = Presence_Evaluate(kp, 80.0f);
-    CHECK_TRUE(r.state != PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
 
     // 手腕全低不影响人体存在证据。
     MakeDefaultKeypoints(kp);
     kp[9][2] = 0.0f;
     kp[10][2] = 0.0f;
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
 }
 
-TEST_CASE(Presence_LowConfidenceHeadAndShouldersIsUnknownNotAbsent)
+TEST_CASE(Presence_LowConfidenceHeadAndShouldersIsAbsent)
 {
     float kp[EG_KEYPOINT_COUNT][3];
 
-    // 上半身头部/肩部置信度处于中间灰度（低于存在阈值但高于底噪）：证据不足，输出 UNKNOWN。
+    // 头部/肩部置信度低于存在阈值：没有可信人体证据 -> ABSENT。
     MakeDefaultKeypoints(kp);
     kp[0][2] = 0.30f;
     kp[3][2] = 0.30f;
@@ -167,18 +159,18 @@ TEST_CASE(Presence_LowConfidenceHeadAndShouldersIsUnknownNotAbsent)
     kp[6][2] = 0.30f;
     kp[9][2] = 0.5f;
     kp[10][2] = 0.5f;
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_UNKNOWN);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
 
-    // 全部 7 点平均置信度低于底噪门槛：可靠的无人证据。
+    // 全部 7 点平均置信度低：可靠无人证据。
     MakeDefaultKeypoints(kp);
     for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
         kp[i][2] = 0.30f;
     }
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
     for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
         kp[i][2] = 0.20f;
     }
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
 }
 
 TEST_CASE(Presence_HeadDownStillPresent)
@@ -190,7 +182,7 @@ TEST_CASE(Presence_HeadDownStillPresent)
     kp[0][2] = 0.10f;
     kp[3][2] = 0.10f;
     kp[4][2] = 0.10f;
-    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
 }
 
 // ============================================================================
@@ -440,80 +432,6 @@ TEST_CASE(FatigueFSM_AwayRecoveryRequiresTwoAbsentSamples)
     CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
 }
 
-TEST_CASE(FatigueFSM_UnknownBreaksConsecutiveConfirmation)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 80.0f);
-    FsmState state = FSM_NORMAL_WORK;
-
-    // ABSENT -> UNKNOWN -> ABSENT 不等于连续两次 ABSENT。
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
-    CHECK_EQ(fsm.away_sample_count, 1);
-    FatigueFSM_Update(&fsm, PRESENCE_UNKNOWN, nullptr, 8.0f, &state);
-    CHECK_EQ(fsm.away_sample_count, 0);
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
-    CHECK_EQ(fsm.away_sample_count, 1);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-
-    // 需要真正的连续两帧 ABSENT 才进入恢复。
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
-    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
-
-    // PRESENT -> UNKNOWN -> PRESENT 同样不构成连续返回确认。
-    FatigueFSM back;
-    FatigueFSM_Init(&back, 100.0f, 80.0f);
-    back.fatigue_score = 40.0f;
-    back.load.work_load = 40.0f;
-    FsmState s2 = FSM_NORMAL_WORK;
-    FatigueFSM_Update(&back, PRESENCE_ABSENT, nullptr, 8.0f, &s2);
-    FatigueFSM_Update(&back, PRESENCE_ABSENT, nullptr, 8.0f, &s2);  // AWAY
-    FatigueFSM_Update(&back, PRESENCE_PRESENT, nullptr, 8.0f, &s2);
-    CHECK_EQ(back.present_sample_count, 1);
-    // 恢复中首次 PRESENT：暂停恢复，不立即计入工作。
-    CHECK_NEAR(back.fatigue_score, 30.0f, 1e-4f);
-    FatigueFSM_Update(&back, PRESENCE_UNKNOWN, nullptr, 8.0f, &s2);
-    CHECK_EQ(back.present_sample_count, 0);
-    // 确认中断后再次 PRESENT：重新开始确认，仍不计入工作。
-    FatigueFSM_Update(&back, PRESENCE_PRESENT, nullptr, 8.0f, &s2);
-    CHECK_EQ(back.present_sample_count, 1);
-    CHECK_NEAR(back.fatigue_score, 30.0f, 1e-4f);
-    // 连续第二帧 PRESENT 才退出恢复并清空离席进度。
-    FatigueFSM_Update(&back, PRESENCE_PRESENT, nullptr, 8.0f, &s2);
-    CHECK_EQ(back.present_sample_count, 2);
-    CHECK_NEAR(back.away_elapsed_sec, 0.0f, 1e-6f);
-    CHECK_EQ((int)s2, (int)FSM_NORMAL_WORK);
-}
-
-TEST_CASE(FatigueFSM_UnknownFreezesLoad)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
-    fsm.fatigue_score = 80.0f;
-    fsm.load.work_load = 80.0f;
-    FsmState state = FSM_NORMAL_WORK;
-
-    for (int i = 0; i < 30; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_UNKNOWN, nullptr, 8.0f, &state);
-    }
-    CHECK_NEAR(fsm.fatigue_score, 80.0f, 1e-6f);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-    CHECK_FALSE(fsm.load.reminder_active);
-
-    // 持续 UNKNOWN 不会永远卡在恢复状态，也不清零恢复进度。
-    FatigueFSM rec;
-    FatigueFSM_Init(&rec, 3000.0f, 600.0f);
-    rec.fatigue_score = 100.0f;
-    rec.load.work_load = 100.0f;
-    FsmState s2 = FSM_NORMAL_WORK;
-    FatigueFSM_Update(&rec, PRESENCE_ABSENT, nullptr, 8.0f, &s2);
-    FatigueFSM_Update(&rec, PRESENCE_ABSENT, nullptr, 8.0f, &s2);
-    CHECK_EQ((int)s2, (int)FSM_AWAY_RESTING);
-    const float elapsed = rec.away_elapsed_sec;
-    FatigueFSM_Update(&rec, PRESENCE_UNKNOWN, nullptr, 8.0f, &s2);
-    CHECK_TRUE(s2 != FSM_AWAY_RESTING);
-    CHECK_NEAR(rec.away_elapsed_sec, elapsed, 1e-6f);
-}
-
 TEST_CASE(FatigueFSM_AwayProgressSurvivesSinglePresentFlicker)
 {
     FatigueFSM fsm;
@@ -571,11 +489,6 @@ TEST_CASE(FatigueFSM_ReminderHysteresis)
 
     // 持续超过 100 不重复触发。
     FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 1.0f, &state);
-    CHECK_TRUE(fsm.load.reminder_active);
-    CHECK_FALSE(fsm.load.reminder_fired);
-
-    // UNKNOWN 不清除提醒、也不触发新提醒。
-    FatigueFSM_Update(&fsm, PRESENCE_UNKNOWN, nullptr, 8.0f, &state);
     CHECK_TRUE(fsm.load.reminder_active);
     CHECK_FALSE(fsm.load.reminder_fired);
 
@@ -699,13 +612,13 @@ TEST_CASE(FatigueFSM_ClassifySample_CompatibilityAdapter)
     pose.shoulder_width = 0.01f;
     CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_ABSENT);
 
-    // 姿态几何不可信但置信度高于底噪：不确定，不当作在位的姿态可用信号。
+    // 姿态几何不可信（肩宽过小）：不视为在位 -> ABSENT。
     pose = MakePose();
     pose.shoulder_width = 0.01f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_UNKNOWN);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_ABSENT);
 
     pose = MakePose();
     pose.avg_confidence = 0.05f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 8.0f).state, (int)PRESENCE_UNKNOWN);
-    CHECK_EQ((int)FatigueFSM_ClassifySample(nullptr, 80.0f).state, (int)PRESENCE_UNKNOWN);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 8.0f).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(nullptr, 80.0f).state, (int)PRESENCE_ABSENT);
 }

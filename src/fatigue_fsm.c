@@ -25,7 +25,7 @@ void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_durati
     fsm->rest_duration_sec = rest_duration_sec > 1.0f
                                  ? rest_duration_sec
                                  : (float)EG_REST_DURATION_SEC;
-    fsm->presence = PRESENCE_UNKNOWN;
+    fsm->presence = PRESENCE_ABSENT;
     fsm->last_state = FSM_NORMAL_WORK;
 }
 
@@ -44,7 +44,7 @@ void FatigueFSM_Reset(FatigueFSM* fsm)
     fsm->away_sample_count = 0;
     fsm->present_sample_count = 0;
     fsm->away_elapsed_sec = 0.0f;
-    fsm->presence = PRESENCE_UNKNOWN;
+    fsm->presence = PRESENCE_ABSENT;
     fsm->last_state = FSM_NORMAL_WORK;
     fsm->recovering = false;
 }
@@ -73,14 +73,11 @@ const WorkLoad* FatigueFSM_GetLoad(const FatigueFSM* fsm)
 
 PresenceResult FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma)
 {
-    // 保持旧接口可用。在位判定由 PresenceDetector 基于原始关键点完成；
-    // 只有低亮度或缺少描述符时保守输出 UNKNOWN，否则委托给姿态可用性门控。
-    PresenceResult result = {PRESENCE_UNKNOWN, 0.0f, false};
-    if (avg_luma < EG_PRESENCE_BLIND_LUMA ||
-        avg_luma > EG_PRESENCE_OVEREXPOSED_LUMA) {
-        return result;
-    }
-    result.image_usable = true;
+    // 保持旧接口可用（仅用于测试/兼容）。在位判定由 PresenceDetector 基于
+    // 原始关键点完成；这里按姿态可用性给出二元结论：姿态可用即视为在场，
+    // 否则视为不在场。画面亮度不再参与在位判定（过曝由摄像头预热层处理）。
+    (void)avg_luma;
+    PresenceResult result = {PRESENCE_ABSENT, 0.0f};
     if (pose == NULL) {
         return result;
     }
@@ -88,9 +85,6 @@ PresenceResult FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_l
         result.state = PRESENCE_PRESENT;
         result.confidence = pose->avg_confidence;
         return result;
-    }
-    if (pose->avg_confidence < EG_ABSENT_CONF) {
-        result.state = PRESENCE_ABSENT;
     }
     result.confidence = pose->avg_confidence;
     return result;
@@ -102,9 +96,6 @@ static void update_posture_load(WorkLoad* load, PresenceState presence,
 {
     float next = load->posture_load;
 
-    if (presence == PRESENCE_UNKNOWN) {
-        return;  // 不确定：冻结
-    }
     if (presence == PRESENCE_ABSENT || posture == NULL) {
         // 离席：姿态附加负荷随恢复逐渐下降；PRESENT 但姿态不可用同样不清零。
         next = clamp_nonnegative(next - (BASE_RATE_TOTAL / rest_duration_sec) * dt);
@@ -137,21 +128,13 @@ static FsmState advance_state(FatigueFSM* fsm, PresenceState presence)
             // 恢复中单帧 PRESENT 抖动：暂停恢复、保留进度、离开恢复角标。
             next = FSM_SLOUCHING;
         }
-    } else if (presence == PRESENCE_ABSENT) {
+    } else { /* PRESENCE_ABSENT */
         fsm->present_sample_count = 0;
         if (fsm->away_sample_count < EG_AWAY_CONFIRM_SAMPLES) {
             ++fsm->away_sample_count;
         }
         if (fsm->away_sample_count >= EG_AWAY_CONFIRM_SAMPLES) {
             next = FSM_AWAY_RESTING;
-        }
-    } else {
-        // PRESENCE_UNKNOWN：中断连续确认：ABSENT-UNKNOWN-ABSENT 不等于连续两次 ABSENT。
-        // 恢复期间出现 UNKNOWN 不永久停留恢复态，也不清零恢复进度。
-        fsm->away_sample_count = 0;
-        fsm->present_sample_count = 0;
-        if (prev == FSM_AWAY_RESTING) {
-            next = FSM_SLOUCHING;
         }
     }
 
@@ -195,7 +178,6 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
             }
         }
     }
-    // UNKNOWN：冻结，不增长、不恢复、不切换可观察状态。
 
     fsm->load.reminder_fired = false;
     fsm->presence = presence;
@@ -214,7 +196,6 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
                         fsm->work_duration_sec, fsm->rest_duration_sec);
 
     // ---- 3. 提醒迟滞：达到触发阈值后保持激活，直到负荷降到解除阈值以下 ----
-    // UNKNOWN 不改变负荷，因此既不会触发新提醒也不会自动解除。
     if (!fsm->load.reminder_active && fsm->load.work_load >= EG_REMINDER_TRIGGER_LOAD) {
         fsm->load.reminder_active = true;
         fsm->load.reminder_fired = true;

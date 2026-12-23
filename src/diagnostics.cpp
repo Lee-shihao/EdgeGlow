@@ -140,9 +140,9 @@ std::wstring BuildDiagnosticsText(SharedState* state)
         AddLine(text, EdgeGlow_Text(L"上次采样: 尚无\n", L"Last sample: none\n"));
     }
     AddLine(text, EdgeGlow_Text(
-                L"姿态判定: usable=%ls presence=%d present=%ls presence_conf=%.2f leaning=%ls head_down=%ls static=%ls low_light=%ls\n",
-                L"Pose result: usable=%ls presence=%d present=%ls presence_conf=%.2f leaning=%ls head_down=%ls static=%ls low_light=%ls\n"),
-            BoolText(snapshot.pose_usable), snapshot.presence_state,
+                L"姿态判定: usable=%ls present=%ls presence_conf=%.2f leaning=%ls head_down=%ls static=%ls low_light=%ls\n",
+                L"Pose result: usable=%ls present=%ls presence_conf=%.2f leaning=%ls head_down=%ls static=%ls low_light=%ls\n"),
+            BoolText(snapshot.pose_usable),
             BoolText(snapshot.present), snapshot.presence_confidence,
             BoolText(snapshot.leaning), BoolText(snapshot.head_down),
             BoolText(snapshot.static_posture), BoolText(snapshot.low_light));

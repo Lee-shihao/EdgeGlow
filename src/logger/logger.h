@@ -1,6 +1,7 @@
 #ifndef EDGEGLOW_LOGGER_H
 #define EDGEGLOW_LOGGER_H
 
+#include <stdbool.h>
 #include <wchar.h>
 
 #ifdef __cplusplus
