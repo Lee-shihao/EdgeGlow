@@ -457,8 +457,8 @@ void Render(Graphics& g, int width, int height)
     {
         wchar_t rhythmText[64] = {};
         (void)swprintf(rhythmText, 64,
-                       EdgeGlow_Text(L"%d/%d 节律 · 疲劳 %.0f%%",
-                                     L"%d/%d rhythm · Fatigue %.0f%%"),
+                       EdgeGlow_Text(L"%d/%d 节律 · 工作负荷 %.0f",
+                                     L"%d/%d rhythm · Load %.0f"),
                        EG_WORK_DURATION_SEC / 60, EG_REST_DURATION_SEC / 60, score);
         DrawTextRect(g, rhythmText, g_layout.hintLine, *g_smallFont, kColorTextMuted,
                      StringAlignmentFar);
@@ -474,7 +474,7 @@ void Render(Graphics& g, int width, int height)
         {EdgeGlow_Text(L"可用", L"Usable"), snapshot.pose_usable, false},
         {EdgeGlow_Text(L"前倾", L"Leaning"), snapshot.leaning, true},
         {EdgeGlow_Text(L"低头", L"Head down"), snapshot.head_down, true},
-        {EdgeGlow_Text(L"僵硬", L"Stiff"), snapshot.stiff, true}
+        {EdgeGlow_Text(L"静态", L"Static"), snapshot.static_posture, true}
     };
     for (int i = 0; i < 5; ++i) {
         StatusLevel level = StatusLevel::Muted;

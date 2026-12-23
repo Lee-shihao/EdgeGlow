@@ -265,21 +265,36 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
         }
     }
 
-    // 4. 自适应预热：等待 AE/AWB 收敛，避免固定跳帧抓到未收敛的暗/过曝帧。
+    // 4. 预热：读帧直到 AE/AWB 稳定（连续 2 帧几乎不变），再取这一帧。
+    //    计时从「首帧到达」起算：打开流与首帧延时（实测约 560ms）不应
+    //    占用 AE 收敛预算。上限 kMaxMs 有界退出，不卡死。
+    //    过曝帧（luma >= 235）不视为收敛，继续等 AE 回落；
+    //    到上限仍过曝则直接交帧，由 Presence 层判 UNKNOWN 冻结。
     {
     stage = L"read frames";
-    const DWORD warmupStart = GetTickCount64();
+    const DWORD captureOpenTick = GetTickCount64();
+    DWORD warmupStart = captureOpenTick;   // 首帧到达后才重置为真实起点
+    bool firstFrameSeen = false;
     int frameIdx = 0;
     int stableStreak = 0;
     bool hasSignature = false;
     bool converged = false;
     CameraWarmup::FrameSignature prevSig = {};
+    uint32_t warmupElapsed = 0;
     SecureFrameBuffer frameBuffer;
     std::vector<uint8_t>& topDownRgb = frameBuffer.data;
 
-    for (; frameIdx < CameraWarmup::kMaxFrames; ) {
-        if (GetTickCount64() - warmupStart > CameraWarmup::kMaxMs) {
-            break;
+    for (;;) {
+        if (!firstFrameSeen) {
+            // 等首帧也要有界，防止设备无响应时死循环。
+            if (GetTickCount64() - captureOpenTick > CameraWarmup::kMaxMs) {
+                break;
+            }
+        } else {
+            warmupElapsed = static_cast<uint32_t>(GetTickCount64() - warmupStart);
+            if (warmupElapsed > CameraWarmup::kMaxMs) {
+                break;
+            }
         }
         DWORD streamIndex = 0, flags = 0;
         LONGLONG llTimeStamp = 0;
@@ -336,7 +351,12 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
             result = CaptureStatus::CAPTURE_FAILED;
             goto cleanup;
         }
+        if (!firstFrameSeen) {
+            firstFrameSeen = true;
+            warmupStart = GetTickCount64();   // AE 收敛计时从首帧到达开始
+        }
         ++frameIdx;
+        warmupElapsed = static_cast<uint32_t>(GetTickCount64() - warmupStart);
 
         const CameraWarmup::FrameSignature sig =
             CameraWarmup::ComputeSignature(topDownRgb.data(), (int)width, (int)height);
@@ -401,8 +421,8 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
             last_hr = E_FAIL;
             result = CaptureStatus::CAPTURE_FAILED;
         } else {
-            LOG_DEBUG(L"Camera warmup: frames=%d converged=%d luma=%.1f",
-                      frameIdx, converged ? 1 : 0,
+            LOG_DEBUG(L"Camera warmup: frames=%d converged=%d ms=%u luma=%.1f",
+                      frameIdx, converged ? 1 : 0, warmupElapsed,
                       out_avg_luma != NULL ? *out_avg_luma : -1.0f);
             result = CaptureStatus::SUCCESS;
         }

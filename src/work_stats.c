@@ -100,42 +100,46 @@ bool WorkStats_RollDay(WorkStats* stats, uint32_t today)
     stats->poor_posture_sec = 0.0f;
     stats->current_streak_sec = 0.0f;
     stats->longest_streak_sec = 0.0f;
+    stats->unknown_sec = 0.0f;
     stats->last_score = 0.0f;
     stats->reminder_count = 0;
     stats->sample_count = 0;
     return true;
 }
 
-void WorkStats_OnSample(WorkStats* stats, float dt, SampleVerdict verdict,
-                        bool poor_posture, float score, bool* out_reminder_fired)
+void WorkStats_OnSample(WorkStats* stats, float dt, PresenceState verdict,
+                        bool poor_posture, float score, bool reminder_fired)
 {
-    if (out_reminder_fired != NULL) {
-        *out_reminder_fired = false;
-    }
     if (stats == NULL || dt <= 0.0f || !isfinite(dt)) {
         return;
     }
 
-    if (verdict == SAMPLE_ABSENT) {
+    if (verdict == PRESENCE_ABSENT) {
         stats->rest_sec += dt;
         stats->current_streak_sec = 0.0f;
-    } else if (verdict == SAMPLE_OK) {
+        stats->unknown_sec = 0.0f;
+    } else if (verdict == PRESENCE_PRESENT) {
+        stats->unknown_sec = 0.0f;
         stats->work_sec += dt;
         stats->current_streak_sec += dt;
         if (stats->current_streak_sec > stats->longest_streak_sec) {
             stats->longest_streak_sec = stats->current_streak_sec;
         }
-        if (verdict == SAMPLE_OK && poor_posture) {
+        if (poor_posture) {
             stats->poor_posture_sec += dt;
+        }
+    } else {
+        // UNKNOWN：既不计工作也不计休息；长时间不可观测则中断连续工作段，
+        // 避免把摄像头故障区间统计成持续工作。
+        stats->unknown_sec += dt;
+        if (stats->unknown_sec >= EG_STREAK_UNKNOWN_BREAK_SEC) {
+            stats->current_streak_sec = 0.0f;
         }
     }
     ++stats->sample_count;
 
-    if (score >= 100.0f && stats->last_score < 100.0f) {
+    if (reminder_fired && stats->last_score < 100.0f) {
         ++stats->reminder_count;
-        if (out_reminder_fired != NULL) {
-            *out_reminder_fired = true;
-        }
     }
     stats->last_score = score;
 }
@@ -147,6 +151,7 @@ void WorkStats_OnReset(WorkStats* stats)
     }
     stats->last_score = 0.0f;
     stats->current_streak_sec = 0.0f;
+    stats->unknown_sec = 0.0f;
 }
 
 bool WorkStats_Load(WorkStats* stats)
@@ -208,6 +213,7 @@ bool WorkStats_Load(WorkStats* stats)
     stats->poor_posture_sec = poor;
     stats->current_streak_sec = streak;
     stats->longest_streak_sec = longest;
+    stats->unknown_sec = 0.0f;
     stats->last_score = lastScore;
     stats->reminder_count = reminders;
     stats->sample_count = samples;

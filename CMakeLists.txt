@@ -30,6 +30,8 @@ add_executable(EdgeGlow WIN32
     src/status_window.cpp
     src/diagnostics.cpp
     src/config.c
+    src/presence.c
+    src/posture.c
     src/fatigue_fsm.c
     src/fatigue_state.cpp
     src/work_stats.c
@@ -80,6 +82,15 @@ else()
         -Wall -Wextra -Wno-unused-parameter
         -finput-charset=UTF-8 -fexec-charset=UTF-8)
     target_link_options(EdgeGlow PRIVATE -static -static-libgcc -static-libstdc++)
+endif()
+
+# GCC 9 (MinGW-w64 9.5) miscompiles fatigue_fsm.c when its static helpers are
+# inlined into the update path at -O1/-O2 with C++ callers: reads of struct
+# fields after a pointer write get optimised away and the recovery decay is
+# silently dropped. Keep this translation unit un-inlined on GCC; MSVC is
+# unaffected.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(src/fatigue_fsm.c PROPERTIES COMPILE_OPTIONS "-fno-inline")
 endif()
 
 # Win32 system libraries required by Media Foundation, GDI+, tray and session APIs.
@@ -162,6 +173,8 @@ if(EDGEGLOW_BUILD_TESTS)
         tests/test_fatigue_state.cpp
         tests/test_work_stats.cpp
         tests/test_camera_quality.cpp
+        src/presence.c
+        src/posture.c
         src/fatigue_fsm.c
         src/fatigue_state.cpp
         src/work_stats.c

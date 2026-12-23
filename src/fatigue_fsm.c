@@ -1,49 +1,16 @@
 #include "fatigue_fsm.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <string.h>
 
-/* COCO 关键点索引：仅取与桌面办公姿态强相关的 7 个上半身关键点。 */
-enum {
-    KP_NOSE = 0,
-    KP_LEFT_EAR = 3,
-    KP_RIGHT_EAR = 4,
-    KP_LEFT_SHOULDER = 5,
-    KP_RIGHT_SHOULDER = 6,
-    KP_LEFT_WRIST = 9,
-    KP_RIGHT_WRIST = 10
-};
-
-#define PRESENCE_CONF      0.35f
-#define USABLE_CONF        0.35f
-#define ABSENT_CONF        USABLE_CONF  // 无有效人体且置信度低于可用门槛，判定无人候选
-#define BLIND_LUMA         10.0f   // 近全黑时视觉不可信，禁止判离开
-#define STRETCH_CONF       0.50f
-#define DEFAULT_BASE_W     0.20f
-#define DEFAULT_BASE_D     0.12f
-#define LEAN_RATIO         1.15f
-#define HEAD_DOWN_RATIO    0.78f
-#define STIFFNESS_CENTER   0.008f
-#define STIFFNESS_NOSE     0.012f
-#define STIFFNESS_SHOULDER 0.010f
-#define BASE_RATE_TOTAL    100.0f
-#define STRETCH_BONUS      15.0f
-#define AWAY_SAMPLES       2
-#define AWAY_CANCEL_SAMPLES 2   // 连续两帧有效在位才放弃离席恢复进度
+#define BASE_RATE_TOTAL        100.0f
+#define POSTURE_RATE_TOTAL      50.0f  // 姿态附加负荷在持续异常姿态下的满速增长（约 100 分钟满 100）
+#define POSTURE_DECAY_FACTOR    0.5f   // 姿态正常时姿态附加负荷的相对衰减速度
 
 static float clamp_nonnegative(float value)
 {
     return value > 0.0f ? value : 0.0f;
-}
-
-static float base_width(const FatigueFSM* fsm)
-{
-    return fsm->has_baseline ? fsm->base_shoulder_width : DEFAULT_BASE_W;
-}
-
-static float base_depth(const FatigueFSM* fsm)
-{
-    return fsm->has_baseline ? fsm->base_neck_dy : DEFAULT_BASE_D;
 }
 
 void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_duration_sec)
@@ -58,8 +25,7 @@ void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_durati
     fsm->rest_duration_sec = rest_duration_sec > 1.0f
                                  ? rest_duration_sec
                                  : (float)EG_REST_DURATION_SEC;
-    fsm->base_shoulder_width = DEFAULT_BASE_W;
-    fsm->base_neck_dy = DEFAULT_BASE_D;
+    fsm->presence = PRESENCE_UNKNOWN;
     fsm->last_state = FSM_NORMAL_WORK;
 }
 
@@ -68,14 +34,19 @@ void FatigueFSM_Reset(FatigueFSM* fsm)
     if (fsm == NULL) {
         return;
     }
+    const float work_duration = fsm->work_duration_sec;
+    const float rest_duration = fsm->rest_duration_sec;
+    memset(&fsm->load, 0, sizeof(fsm->load));
+    memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
     fsm->fatigue_score = 0.0f;
+    fsm->work_duration_sec = work_duration;
+    fsm->rest_duration_sec = rest_duration;
     fsm->away_sample_count = 0;
     fsm->present_sample_count = 0;
     fsm->away_elapsed_sec = 0.0f;
-    fsm->ring_head = 0;
-    fsm->ring_count = 0;
+    fsm->presence = PRESENCE_UNKNOWN;
     fsm->last_state = FSM_NORMAL_WORK;
-    memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
+    fsm->recovering = false;
 }
 
 void FatigueFSM_SetScore(FatigueFSM* fsm, float score)
@@ -83,17 +54,11 @@ void FatigueFSM_SetScore(FatigueFSM* fsm, float score)
     if (fsm == NULL) {
         return;
     }
-    fsm->fatigue_score = score > 0.0f ? score : 0.0f;
-}
-
-void FatigueFSM_SetBaseline(FatigueFSM* fsm, float shoulder_width, float neck_dy)
-{
-    if (fsm == NULL || shoulder_width <= 0.0f || neck_dy <= 0.0f) {
-        return;
-    }
-    fsm->has_baseline = true;
-    fsm->base_shoulder_width = shoulder_width;
-    fsm->base_neck_dy = neck_dy;
+    const float value = clamp_nonnegative(score);
+    fsm->fatigue_score = value;
+    fsm->load.work_load = value;
+    fsm->load.reminder_active = value >= EG_REMINDER_TRIGGER_LOAD;
+    fsm->load.reminder_fired = false;
 }
 
 float FatigueFSM_GetScore(const FatigueFSM* fsm)
@@ -101,250 +66,163 @@ float FatigueFSM_GetScore(const FatigueFSM* fsm)
     return fsm == NULL ? 0.0f : fsm->fatigue_score;
 }
 
-void FatigueFSM_ComputePose(const float kp[EG_KEYPOINT_COUNT][3], PoseDescriptor* out)
+const WorkLoad* FatigueFSM_GetLoad(const FatigueFSM* fsm)
 {
-    float nose_y, nose_score;
-    float left_ear_score, right_ear_score;
-    float lx, ly, rx, ry;
-    float lw_y, lw_score, rw_y, rw_score;
-    float confidence_sum;
-    float shoulder_dx, shoulder_dy;
-
-    if (kp == NULL || out == NULL) {
-        return;
-    }
-
-    nose_y = kp[KP_NOSE][0];
-    nose_score = kp[KP_NOSE][2];
-    left_ear_score = kp[KP_LEFT_EAR][2];
-    right_ear_score = kp[KP_RIGHT_EAR][2];
-
-    lx = kp[KP_LEFT_SHOULDER][1];
-    ly = kp[KP_LEFT_SHOULDER][0];
-    rx = kp[KP_RIGHT_SHOULDER][1];
-    ry = kp[KP_RIGHT_SHOULDER][0];
-
-    lw_y = kp[KP_LEFT_WRIST][0];
-    lw_score = kp[KP_LEFT_WRIST][2];
-    rw_y = kp[KP_RIGHT_WRIST][0];
-    rw_score = kp[KP_RIGHT_WRIST][2];
-
-    shoulder_dx = lx - rx;
-    shoulder_dy = ly - ry;
-    out->shoulder_width = sqrtf(shoulder_dx * shoulder_dx + shoulder_dy * shoulder_dy);
-    out->neck_dy = (ly + ry) * 0.5f - nose_y;
-    out->center_x = (lx + rx) * 0.5f;
-    out->center_y = (ly + ry) * 0.5f;
-    out->nose_x = kp[KP_NOSE][1];
-    out->nose_y = nose_y;
-
-    confidence_sum = 0.0f;
-    confidence_sum += kp[KP_NOSE][2];
-    confidence_sum += kp[KP_LEFT_EAR][2];
-    confidence_sum += kp[KP_RIGHT_EAR][2];
-    confidence_sum += kp[KP_LEFT_SHOULDER][2];
-    confidence_sum += kp[KP_RIGHT_SHOULDER][2];
-    confidence_sum += kp[KP_LEFT_WRIST][2];
-    confidence_sum += kp[KP_RIGHT_WRIST][2];
-    out->avg_confidence = confidence_sum / 7.0f;
-
-    out->present = (kp[KP_LEFT_SHOULDER][2] > PRESENCE_CONF &&
-                    kp[KP_RIGHT_SHOULDER][2] > PRESENCE_CONF &&
-                    (nose_score > PRESENCE_CONF ||
-                     left_ear_score > PRESENCE_CONF ||
-                     right_ear_score > PRESENCE_CONF));
-
-    out->stretching = (lw_score > STRETCH_CONF && rw_score > STRETCH_CONF &&
-                       lw_y < nose_y && rw_y < nose_y);
+    return fsm == NULL ? NULL : &fsm->load;
 }
 
-static double RingStdDev(const float* values)
+PresenceResult FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma)
 {
-    double sum = 0.0;
-    double sum_sq = 0.0;
-    int i;
-
-    for (i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        const double v = (double)values[i];
-        sum += v;
-        sum_sq += v * v;
+    // 保持旧接口可用。在位判定由 PresenceDetector 基于原始关键点完成；
+    // 只有低亮度或缺少描述符时保守输出 UNKNOWN，否则委托给姿态可用性门控。
+    PresenceResult result = {PRESENCE_UNKNOWN, 0.0f, false};
+    if (avg_luma < EG_PRESENCE_BLIND_LUMA ||
+        avg_luma > EG_PRESENCE_OVEREXPOSED_LUMA) {
+        return result;
     }
-    const double mean = sum / (double)EG_STIFFNESS_WINDOW;
-    double variance = sum_sq / (double)EG_STIFFNESS_WINDOW - mean * mean;
-    if (variance < 0.0) {
-        variance = 0.0;
-    }
-    return sqrt(variance);
-}
-
-static bool RingIsStiff(const FatigueFSM* fsm)
-{
-    if (fsm->ring_count != EG_STIFFNESS_WINDOW) {
-        return false;
-    }
-    const double center_sigma = sqrt(
-        RingStdDev(fsm->ring_x) * RingStdDev(fsm->ring_x) +
-        RingStdDev(fsm->ring_y) * RingStdDev(fsm->ring_y));
-    const double nose_sigma = sqrt(
-        RingStdDev(fsm->ring_nose_x) * RingStdDev(fsm->ring_nose_x) +
-        RingStdDev(fsm->ring_nose_y) * RingStdDev(fsm->ring_nose_y));
-    const double shoulder_sigma = RingStdDev(fsm->ring_shoulder_w);
-
-    return center_sigma < (double)STIFFNESS_CENTER &&
-           nose_sigma < (double)STIFFNESS_NOSE &&
-           shoulder_sigma < (double)STIFFNESS_SHOULDER;
-}
-
-static void RingPush(FatigueFSM* fsm, const PoseDescriptor* pose)
-{
-    const int index = fsm->ring_head;
-    fsm->ring_x[index] = pose->center_x;
-    fsm->ring_y[index] = pose->center_y;
-    fsm->ring_nose_x[index] = pose->nose_x;
-    fsm->ring_nose_y[index] = pose->nose_y;
-    fsm->ring_shoulder_w[index] = pose->shoulder_width;
-    fsm->ring_head = (fsm->ring_head + 1) % EG_STIFFNESS_WINDOW;
-    if (fsm->ring_count < EG_STIFFNESS_WINDOW) {
-        ++fsm->ring_count;
-    }
-}
-
-static void RingClear(FatigueFSM* fsm)
-{
-    fsm->ring_head = 0;
-    fsm->ring_count = 0;
-}
-
-bool FatigueFSM_IsPoseUsable(const PoseDescriptor* pose)
-{
-    if (pose == NULL || !pose->present) {
-        return false;
-    }
-
-    /* 只使用上半身 7 点置信度：与几何特征同源，不受被遮挡的下半身拖累。 */
-    if (pose->avg_confidence < USABLE_CONF) {
-        return false;
-    }
-    if (pose->shoulder_width < 0.06f || pose->shoulder_width > 0.95f) {
-        return false;
-    }
-    if (pose->neck_dy < -0.60f || pose->neck_dy > 0.90f) {
-        return false;
-    }
-    if (pose->center_x < -0.05f || pose->center_x > 1.05f ||
-        pose->center_y < -0.05f || pose->center_y > 1.05f) {
-        return false;
-    }
-    return true;
-}
-
-SampleVerdict FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma)
-{
+    result.image_usable = true;
     if (pose == NULL) {
-        return SAMPLE_UNCERTAIN;
+        return result;
     }
-
-    /* 确认无人：非近全黑、无可靠人体且上半身置信度低于可用门槛。
-       近全黑时视觉不可信，不判离开。 */
-    if (avg_luma >= BLIND_LUMA && !pose->present &&
-        pose->avg_confidence < ABSENT_CONF) {
-        return SAMPLE_ABSENT;
+    if (Posture_IsUsable(pose)) {
+        result.state = PRESENCE_PRESENT;
+        result.confidence = pose->avg_confidence;
+        return result;
     }
-
-    if (FatigueFSM_IsPoseUsable(pose)) {
-        return SAMPLE_OK;
+    if (pose->avg_confidence < EG_ABSENT_CONF) {
+        result.state = PRESENCE_ABSENT;
     }
-
-    /* 暗光、低置信、几何不可信：不改变疲劳度，也不改变可观察状态。 */
-    return SAMPLE_UNCERTAIN;
+    result.confidence = pose->avg_confidence;
+    return result;
 }
 
-bool FatigueFSM_Update(FatigueFSM* fsm, const PoseDescriptor* pose, float dt, FsmState* out_state)
+static void update_posture_load(WorkLoad* load, PresenceState presence,
+                                const PostureFlags* posture, float dt,
+                                float work_duration_sec, float rest_duration_sec)
 {
-    float score;
-    float rate;
-    FsmState state;
-    bool lean = false;
-    bool head_down = false;
-    bool stiff = false;
+    float next = load->posture_load;
 
-    if (fsm == NULL || pose == NULL || out_state == NULL || dt <= 0.0f) {
-        return false;
+    if (presence == PRESENCE_UNKNOWN) {
+        return;  // 不确定：冻结
     }
-
-    score = fsm->fatigue_score;
-    rate = BASE_RATE_TOTAL / fsm->work_duration_sec;
-    memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
-
-    if (!pose->present) {
-        ++fsm->away_sample_count;
-        fsm->present_sample_count = 0;
-        if (fsm->away_sample_count >= AWAY_SAMPLES) {
-            state = FSM_AWAY_RESTING;
-            fsm->away_elapsed_sec += dt;
-            score -= (BASE_RATE_TOTAL / fsm->rest_duration_sec) * dt;
-            if (fsm->away_elapsed_sec >= fsm->rest_duration_sec || score <= 0.0f) {
-                score = 0.0f;
-                fsm->away_elapsed_sec = 0.0f;
-            }
-            RingClear(fsm);
-        } else {
-            state = fsm->last_state;
-        }
+    if (presence == PRESENCE_ABSENT || posture == NULL) {
+        // 离席：姿态附加负荷随恢复逐渐下降；PRESENT 但姿态不可用同样不清零。
+        next = clamp_nonnegative(next - (BASE_RATE_TOTAL / rest_duration_sec) * dt);
+    } else if (Posture_IsAnyFlag(posture)) {
+        next = clamp_nonnegative(next + (POSTURE_RATE_TOTAL / work_duration_sec) * dt);
     } else {
+        next = clamp_nonnegative(next - (BASE_RATE_TOTAL / work_duration_sec) *
+                                           POSTURE_DECAY_FACTOR * dt);
+    }
+    load->posture_load = next;
+}
+
+/* 阶段 1：状态转移与连续确认计数。不修改工作负荷。返回更新后的状态。 */
+static FsmState advance_state(FatigueFSM* fsm, PresenceState presence)
+{
+    const FsmState prev = fsm->last_state;
+    FsmState next = prev;
+
+    if (presence == PRESENCE_PRESENT) {
         fsm->away_sample_count = 0;
-        // 单帧识别抖动不清空已累计的离席恢复时长；连续在位才视为真正回来。
-        if (fsm->present_sample_count < AWAY_CANCEL_SAMPLES) {
+        if (fsm->present_sample_count < EG_RETURN_CONFIRM_SAMPLES) {
             ++fsm->present_sample_count;
         }
-        if (fsm->present_sample_count >= AWAY_CANCEL_SAMPLES) {
+        if (fsm->present_sample_count >= EG_RETURN_CONFIRM_SAMPLES) {
+            // 连续确认返回：清空离席恢复进度。
             fsm->away_elapsed_sec = 0.0f;
+            fsm->recovering = false;
+            next = FSM_NORMAL_WORK;
+        } else if (prev == FSM_AWAY_RESTING) {
+            // 恢复中单帧 PRESENT 抖动：暂停恢复、保留进度、离开恢复角标。
+            next = FSM_SLOUCHING;
         }
-        RingPush(fsm, pose);
-
-        const float base_w = base_width(fsm);
-        const float base_d = base_depth(fsm);
-        lean = pose->shoulder_width > LEAN_RATIO * base_w;
-
-        /* 同时使用绝对颈距与相对肩宽比例，降低摄像头距离/角度变化的影响 */
-        head_down = pose->neck_dy < HEAD_DOWN_RATIO * base_d;
-        if (!head_down && base_w > 1.0e-4f && pose->shoulder_width > 1.0e-4f) {
-            const float base_ratio = base_d / base_w;
-            const float ratio = pose->neck_dy / pose->shoulder_width;
-            if (ratio < HEAD_DOWN_RATIO * base_ratio) {
-                head_down = true;
-            }
+    } else if (presence == PRESENCE_ABSENT) {
+        fsm->present_sample_count = 0;
+        if (fsm->away_sample_count < EG_AWAY_CONFIRM_SAMPLES) {
+            ++fsm->away_sample_count;
         }
-        stiff = RingIsStiff(fsm);
-
-        fsm->last_flags.leaning = lean;
-        fsm->last_flags.head_down = head_down;
-        fsm->last_flags.stiff = stiff;
-
-        if (pose->stretching) {
-            score = clamp_nonnegative(score - STRETCH_BONUS);
-            state = FSM_NORMAL_WORK;
-        } else if (lean || head_down || stiff) {
-            score += rate * 1.5f * dt;
-            state = FSM_SLOUCHING;
-        } else {
-            score += rate * dt;
-            state = FSM_NORMAL_WORK;
+        if (fsm->away_sample_count >= EG_AWAY_CONFIRM_SAMPLES) {
+            next = FSM_AWAY_RESTING;
+        }
+    } else {
+        // PRESENCE_UNKNOWN：中断连续确认：ABSENT-UNKNOWN-ABSENT 不等于连续两次 ABSENT。
+        // 恢复期间出现 UNKNOWN 不永久停留恢复态，也不清零恢复进度。
+        fsm->away_sample_count = 0;
+        fsm->present_sample_count = 0;
+        if (prev == FSM_AWAY_RESTING) {
+            next = FSM_SLOUCHING;
         }
     }
 
-    fsm->fatigue_score = clamp_nonnegative(score);
-    fsm->last_state = state;
-    *out_state = state;
-    return true;
+    fsm->last_state = next;
+    return next;
 }
 
-void FatigueFSM_TickUnknown(FatigueFSM* fsm, float dt, FsmState* out_state)
+bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
+                       const PostureFlags* posture, float dt, FsmState* out_state)
 {
-    if (fsm == NULL || out_state == NULL || dt <= 0.0f) {
-        return;
+    if (fsm == NULL || out_state == NULL || !(dt > 0.0f)) {
+        return false;
     }
-    RingClear(fsm);
+
+    // ---- 1. 状态转移与确认计数（不触碰工作负荷）----
+    (void)advance_state(fsm, presence);
+
+    // ---- 2. 基础工作负荷：只由在位状态驱动，与姿态可用性无关 ----
+    bool worked = false;
+    if (presence == PRESENCE_PRESENT) {
+        // 恢复中或恢复刚被中断后的单帧 PRESENT：等待连续确认返回，不计入工作。
+        if (!fsm->recovering ||
+            fsm->present_sample_count >= EG_RETURN_CONFIRM_SAMPLES) {
+            const float rate = BASE_RATE_TOTAL / fsm->work_duration_sec;
+            fsm->load.work_load = clamp_nonnegative(fsm->load.work_load + rate * dt);
+            worked = true;
+        }
+    } else if (presence == PRESENCE_ABSENT && fsm->last_state == FSM_AWAY_RESTING) {
+        // 确认离席并处于恢复态：每帧按恢复速率下降（含刚进入恢复的这一帧）。
+        // 单帧 PRESENT 抖动后再次确认 ABSENT 时，沿用已累计的恢复进度。
+        fsm->recovering = true;
+        {
+            const float rate = BASE_RATE_TOTAL / fsm->rest_duration_sec;
+            fsm->away_elapsed_sec += dt;
+            fsm->load.work_load = clamp_nonnegative(fsm->load.work_load - rate * dt);
+            if (fsm->load.work_load <= 0.0f) {
+                fsm->load.work_load = 0.0f;
+                // 负荷恢复到 0：恢复进度在确认返回或超时前仍保留，
+                // 以便离席中的单帧抖动不会丢失“已恢复满”这一事实。
+                fsm->recovering = false;
+            }
+        }
+    }
+    // UNKNOWN：冻结，不增长、不恢复、不切换可观察状态。
+
+    fsm->load.reminder_fired = false;
+    fsm->presence = presence;
     memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
+
+    if (worked) {
+        if (posture != NULL && Posture_IsAnyFlag(posture)) {
+            fsm->last_flags = *posture;
+            fsm->last_state = FSM_SLOUCHING;
+        } else {
+            fsm->last_state = FSM_NORMAL_WORK;
+        }
+    }
+
+    update_posture_load(&fsm->load, presence, posture, dt,
+                        fsm->work_duration_sec, fsm->rest_duration_sec);
+
+    // ---- 3. 提醒迟滞：达到触发阈值后保持激活，直到负荷降到解除阈值以下 ----
+    // UNKNOWN 不改变负荷，因此既不会触发新提醒也不会自动解除。
+    if (!fsm->load.reminder_active && fsm->load.work_load >= EG_REMINDER_TRIGGER_LOAD) {
+        fsm->load.reminder_active = true;
+        fsm->load.reminder_fired = true;
+    } else if (fsm->load.reminder_active && fsm->load.work_load <= EG_REMINDER_RELEASE_LOAD) {
+        fsm->load.reminder_active = false;
+    }
+
+    fsm->fatigue_score = fsm->load.work_load;
     *out_state = fsm->last_state;
+    return true;
 }

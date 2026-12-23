@@ -573,12 +573,12 @@ void Render(Graphics& g, int width, int height)
                    c.X + pad, c.Y + c.Height - pad);
     }
 
-    // Fatigue score
+    // Work load
     wchar_t scoreBuffer[32];
-    swprintf(scoreBuffer, 32, L"%.1f%%", score);
+    swprintf(scoreBuffer, 32, L"%.0f", score);
     DrawTextRect(g, scoreBuffer, g_layout.scoreText, *g_fonts.score,
                  score >= 100.0f ? Color(255, 255, 107, 107) : kColorTextPrimary);
-    DrawTextRect(g, EdgeGlow_Text(L"当前疲劳度", L"Fatigue"),
+    DrawTextRect(g, EdgeGlow_Text(L"当前工作负荷", L"Work load"),
                  g_layout.scoreLabel, *g_fonts.cardLabel, kColorTextSecondary);
     {
         wchar_t rhythmLabel[64] = {};
@@ -644,7 +644,7 @@ void Render(Graphics& g, int width, int height)
     static const wchar_t* const kQuickLabels[4] = {
         EdgeGlow_Text(L"姿态校准", L"Calibrate"),
         EdgeGlow_Text(L"测试红光", L"Test glow"),
-        EdgeGlow_Text(L"重置疲劳", L"Reset fatigue"),
+        EdgeGlow_Text(L"重置负荷", L"Reset load"),
         EdgeGlow_Text(L"暂停提醒", L"Pause")
     };
     for (int i = 0; i < 4; ++i) {

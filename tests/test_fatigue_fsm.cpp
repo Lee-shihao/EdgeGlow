@@ -1,6 +1,8 @@
 #include "test_framework.h"
 
 #include "fatigue_fsm.h"
+#include "posture.h"
+#include "presence.h"
 
 #include <cmath>
 #include <cstring>
@@ -14,6 +16,7 @@ void SetKeypoint(float kp[EG_KEYPOINT_COUNT][3], int index, float y, float x, fl
     kp[index][2] = score;
 }
 
+// 默认坐姿：鼻尖/耳朵/双肩/双腕都在合理位置且高置信。
 void MakeDefaultKeypoints(float kp[EG_KEYPOINT_COUNT][3])
 {
     memset(kp, 0, sizeof(float) * EG_KEYPOINT_COUNT * 3);
@@ -36,20 +39,171 @@ PoseDescriptor MakePose()
     pose.nose_x = 0.50f;
     pose.nose_y = 0.30f;
     pose.avg_confidence = 0.90f;
-    pose.present = true;
-    pose.stretching = false;
     return pose;
 }
 
 } // namespace
 
-TEST_CASE(FatigueFSM_ComputePose_NormalPose)
+// ============================================================================
+// PresenceDetector
+// ============================================================================
+
+TEST_CASE(Presence_NormalSittingPresent)
+{
+    float kp[EG_KEYPOINT_COUNT][3];
+    MakeDefaultKeypoints(kp);
+
+    const PresenceResult r = Presence_Evaluate(kp, 80.0f);
+    CHECK_EQ((int)r.state, (int)PRESENCE_PRESENT);
+    CHECK_TRUE(r.image_usable);
+    CHECK_TRUE(r.confidence >= 0.5f && r.confidence <= 1.0f);
+}
+
+TEST_CASE(Presence_DarkImageIsUnknown)
+{
+    float kp[EG_KEYPOINT_COUNT][3];
+    MakeDefaultKeypoints(kp);
+
+    const PresenceResult r = Presence_Evaluate(kp, 8.0f);
+    CHECK_EQ((int)r.state, (int)PRESENCE_UNKNOWN);
+    CHECK_FALSE(r.image_usable);
+
+    // 亮度边界：恰好等于门槛仍可用；空关键点不确定。
+    CHECK_TRUE(Presence_Evaluate(kp, 10.0f).image_usable);
+    CHECK_EQ((int)Presence_Evaluate(nullptr, 80.0f).state, (int)PRESENCE_UNKNOWN);
+}
+
+TEST_CASE(Presence_OverexposedImageIsUnknown)
+{
+    // 遮挡移开后 AE 把增益拉到最大，瞬间画面全白过曝：不能当作“画面可用”。
+    // 既不能判在位（关键点不可靠）也不能判离席（画面仍有内容），输出 UNKNOWN。
+    float kp[EG_KEYPOINT_COUNT][3] = {};
+    const PresenceResult r = Presence_Evaluate(kp, 245.0f);
+    CHECK_EQ((int)r.state, (int)PRESENCE_UNKNOWN);
+    CHECK_FALSE(r.image_usable);
+
+    // 阈值边界：恰好等于上限仍可用，超过则不可用。
+    float valid[EG_KEYPOINT_COUNT][3];
+    MakeDefaultKeypoints(valid);
+    CHECK_TRUE(Presence_Evaluate(valid, EG_PRESENCE_OVEREXPOSED_LUMA).image_usable);
+    CHECK_FALSE(Presence_Evaluate(valid, EG_PRESENCE_OVEREXPOSED_LUMA + 0.1f).image_usable);
+}
+
+TEST_CASE(Presence_TrueAbsentIsReliable)
+{
+    float kp[EG_KEYPOINT_COUNT][3] = {};
+    // 所有关键点置信度接近底噪（如日志中的真实离席 0.12~0.16）。
+    const float confSequence[] = {0.14f, 0.16f, 0.12f, 0.14f, 0.13f};
+    for (float conf : confSequence) {
+        for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
+            kp[i][2] = conf;
+        }
+        const PresenceResult r = Presence_Evaluate(kp, 60.0f);
+        CHECK_EQ((int)r.state, (int)PRESENCE_ABSENT);
+        CHECK_TRUE(r.image_usable);
+    }
+}
+
+TEST_CASE(Presence_OneSidedOcclusionNotAbsent)
+{
+    float kp[EG_KEYPOINT_COUNT][3];
+
+    // 一侧肩部完全缺失：仍有另一侧肩部与头部证据 -> PRESENT。
+    MakeDefaultKeypoints(kp);
+    kp[5][2] = 0.05f;
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+
+    MakeDefaultKeypoints(kp);
+    kp[6][2] = 0.05f;
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+
+    // 只有肩部证据、头部全低（如低头看键盘）：仍为 PRESENT。
+    MakeDefaultKeypoints(kp);
+    kp[0][2] = 0.05f;
+    kp[3][2] = 0.05f;
+    kp[4][2] = 0.05f;
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+
+    // 只有头部证据、双肩缺失或低置信：仍为 PRESENT，不因肩部不可见判离席。
+    MakeDefaultKeypoints(kp);
+    kp[5][2] = 0.05f;
+    kp[6][2] = 0.05f;
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+}
+
+TEST_CASE(Presence_WristDoesNotDecidePresence)
+{
+    float kp[EG_KEYPOINT_COUNT][3];
+
+    // 手腕置信度极高但头部/肩部全缺失：不把手腕当作人体存在的主要证据。
+    MakeDefaultKeypoints(kp);
+    kp[0][2] = 0.05f;
+    kp[3][2] = 0.05f;
+    kp[4][2] = 0.05f;
+    kp[5][2] = 0.05f;
+    kp[6][2] = 0.05f;
+    kp[9][2] = 0.95f;
+    kp[10][2] = 0.95f;
+    const PresenceResult r = Presence_Evaluate(kp, 80.0f);
+    CHECK_TRUE(r.state != PRESENCE_PRESENT);
+
+    // 手腕全低不影响人体存在证据。
+    MakeDefaultKeypoints(kp);
+    kp[9][2] = 0.0f;
+    kp[10][2] = 0.0f;
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+}
+
+TEST_CASE(Presence_LowConfidenceHeadAndShouldersIsUnknownNotAbsent)
+{
+    float kp[EG_KEYPOINT_COUNT][3];
+
+    // 上半身头部/肩部置信度处于中间灰度（低于存在阈值但高于底噪）：证据不足，输出 UNKNOWN。
+    MakeDefaultKeypoints(kp);
+    kp[0][2] = 0.30f;
+    kp[3][2] = 0.30f;
+    kp[4][2] = 0.30f;
+    kp[5][2] = 0.30f;
+    kp[6][2] = 0.30f;
+    kp[9][2] = 0.5f;
+    kp[10][2] = 0.5f;
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_UNKNOWN);
+
+    // 全部 7 点平均置信度低于底噪门槛：可靠的无人证据。
+    MakeDefaultKeypoints(kp);
+    for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
+        kp[i][2] = 0.30f;
+    }
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_ABSENT);
+    for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
+        kp[i][2] = 0.20f;
+    }
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_ABSENT);
+}
+
+TEST_CASE(Presence_HeadDownStillPresent)
+{
+    float kp[EG_KEYPOINT_COUNT][3];
+
+    // 低头姿态变化导致头部置信度降低，但肩部证据仍在 -> PRESENT。
+    MakeDefaultKeypoints(kp);
+    kp[0][2] = 0.10f;
+    kp[3][2] = 0.10f;
+    kp[4][2] = 0.10f;
+    CHECK_EQ((int)Presence_Evaluate(kp, 80.0f).state, (int)PRESENCE_PRESENT);
+}
+
+// ============================================================================
+// PostureAnalyzer
+// ============================================================================
+
+TEST_CASE(Posture_ComputeDescriptor)
 {
     float kp[EG_KEYPOINT_COUNT][3];
     MakeDefaultKeypoints(kp);
 
     PoseDescriptor pose = {};
-    FatigueFSM_ComputePose(kp, &pose);
+    Posture_ComputeDescriptor(kp, &pose);
 
     CHECK_NEAR(pose.shoulder_width, 0.20f, 1e-5f);
     CHECK_NEAR(pose.neck_dy, 0.25f, 1e-5f);
@@ -58,151 +212,113 @@ TEST_CASE(FatigueFSM_ComputePose_NormalPose)
     CHECK_NEAR(pose.nose_x, 0.50f, 1e-5f);
     CHECK_NEAR(pose.nose_y, 0.30f, 1e-5f);
     CHECK_NEAR(pose.avg_confidence, 5.7f / 7.0f, 1e-5f);
-    CHECK_TRUE(pose.present);
-    CHECK_FALSE(pose.stretching);
+
+    // null 参数安全。
+    Posture_ComputeDescriptor(nullptr, nullptr);
+    Posture_ComputeDescriptor(kp, nullptr);
+    Posture_ComputeDescriptor(nullptr, &pose);
 }
 
-TEST_CASE(FatigueFSM_ComputePose_NullArgumentsAreSafe)
+TEST_CASE(Posture_UsableGatesNoise)
 {
-    FatigueFSM_ComputePose(nullptr, nullptr);
-    float kp[EG_KEYPOINT_COUNT][3];
-    MakeDefaultKeypoints(kp);
-    FatigueFSM_ComputePose(kp, nullptr);
-    PoseDescriptor pose = {};
-    FatigueFSM_ComputePose(nullptr, &pose);
+    PoseDescriptor pose = MakePose();
+    CHECK_FALSE(Posture_IsUsable(nullptr));
+    CHECK_TRUE(Posture_IsUsable(&pose));
+
+    pose = MakePose();
+    pose.avg_confidence = 0.34f;
+    CHECK_FALSE(Posture_IsUsable(&pose));
+    pose.avg_confidence = 0.35f;
+    CHECK_TRUE(Posture_IsUsable(&pose));
+
+    pose = MakePose();
+    pose.shoulder_width = 0.05f;
+    CHECK_FALSE(Posture_IsUsable(&pose));
+    pose.shoulder_width = 0.06f;
+    CHECK_TRUE(Posture_IsUsable(&pose));
+    pose.shoulder_width = 0.96f;
+    CHECK_FALSE(Posture_IsUsable(&pose));
+
+    pose = MakePose();
+    pose.neck_dy = -0.61f;
+    CHECK_FALSE(Posture_IsUsable(&pose));
+    pose.neck_dy = 0.91f;
+    CHECK_FALSE(Posture_IsUsable(&pose));
+
+    pose = MakePose();
+    pose.center_x = 1.10f;
+    CHECK_FALSE(Posture_IsUsable(&pose));
 }
 
-TEST_CASE(FatigueFSM_ComputePose_PresenceThresholds)
+TEST_CASE(Posture_LeaningAndHeadDown)
 {
-    float kp[EG_KEYPOINT_COUNT][3];
-    PoseDescriptor pose = {};
+    PostureAnalyzer analyzer;
+    Posture_Init(&analyzer);
+    PostureFlags flags = {};
 
-    // Both shoulders must be strictly above 0.35.
-    MakeDefaultKeypoints(kp);
-    kp[5][2] = 0.35f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.present);
+    // 0.22 < 1.15 * 0.20 不算前倾；0.24 > 0.23 前倾。
+    PoseDescriptor pose = MakePose();
+    pose.shoulder_width = 0.22f;
+    Posture_Analyze(&analyzer, &pose, &flags);
+    CHECK_FALSE(flags.leaning);
 
-    MakeDefaultKeypoints(kp);
-    kp[6][2] = 0.35f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.present);
+    pose.shoulder_width = 0.24f;
+    Posture_Analyze(&analyzer, &pose, &flags);
+    CHECK_TRUE(flags.leaning);
 
-    // Ears must also be strictly above 0.35.
-    MakeDefaultKeypoints(kp);
-    kp[0][2] = 0.10f;
-    kp[3][2] = 0.35f;
-    kp[4][2] = 0.10f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.present);
+    // 低头：颈距低于 0.78 * 基准。
+    PostureAnalyzer down;
+    Posture_Init(&down);
+    Posture_SetBaseline(&down, 0.20f, 0.12f);
+    PoseDescriptor headDown = MakePose();
+    headDown.neck_dy = 0.09f;
+    Posture_Analyze(&down, &headDown, &flags);
+    CHECK_TRUE(flags.head_down);
+    CHECK_FALSE(flags.leaning);
 
-    MakeDefaultKeypoints(kp);
-    kp[0][2] = 0.10f;
-    kp[3][2] = 0.10f;
-    kp[4][2] = 0.35f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.present);
-
-    // Shoulders above threshold, but all head keypoints at/below threshold.
-    MakeDefaultKeypoints(kp);
-    kp[0][2] = 0.35f;
-    kp[3][2] = 0.20f;
-    kp[4][2] = 0.20f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.present);
-
-    // Nose above threshold is sufficient.
-    MakeDefaultKeypoints(kp);
-    kp[3][2] = 0.0f;
-    kp[4][2] = 0.0f;
-    kp[0][2] = 0.36f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_TRUE(pose.present);
-
-    // Either ear above threshold is sufficient when nose is low.
-    MakeDefaultKeypoints(kp);
-    kp[0][2] = 0.10f;
-    kp[3][2] = 0.36f;
-    kp[4][2] = 0.10f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_TRUE(pose.present);
-
-    kp[3][2] = 0.10f;
-    kp[4][2] = 0.36f;
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_TRUE(pose.present);
+    headDown.neck_dy = 0.11f;
+    Posture_Analyze(&down, &headDown, &flags);
+    CHECK_FALSE(flags.head_down);
 }
 
-TEST_CASE(FatigueFSM_ComputePose_StretchingRules)
+TEST_CASE(Posture_StaticPostureDetectedAfterWindow)
 {
-    float kp[EG_KEYPOINT_COUNT][3];
-    PoseDescriptor pose = {};
-    MakeDefaultKeypoints(kp);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
+    PostureAnalyzer analyzer;
+    Posture_Init(&analyzer);
+    PostureFlags flags = {};
+    PoseDescriptor still = MakePose();
 
-    // Both wrists above nose with sufficient confidence.
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.20f, 0.30f, 0.60f);
-    SetKeypoint(kp, 10, 0.20f, 0.70f, 0.60f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_TRUE(pose.stretching);
+    for (int i = 0; i < EG_STATIC_WINDOW; ++i) {
+        Posture_Analyze(&analyzer, &still, &flags);
+        if (i + 1 < EG_STATIC_WINDOW) {
+            CHECK_FALSE(flags.static_posture);
+        }
+    }
+    CHECK_EQ(analyzer.ring_count, EG_STATIC_WINDOW);
+    CHECK_TRUE(flags.static_posture);
 
-    // Confidence must be strictly greater than 0.50.
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.20f, 0.30f, 0.50f);
-    SetKeypoint(kp, 10, 0.20f, 0.70f, 0.60f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
+    // 移动超过阈值则不判静态姿态。
+    PostureAnalyzer moving;
+    Posture_Init(&moving);
+    for (int i = 0; i < EG_STATIC_WINDOW; ++i) {
+        PoseDescriptor p = MakePose();
+        p.center_x = (i % 2 == 0) ? 0.50f : 0.60f;
+        Posture_Analyze(&moving, &p, &flags);
+    }
+    CHECK_FALSE(flags.static_posture);
 
-    // Wrist at the same height as nose is not "above".
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.30f, 0.30f, 0.60f);
-    SetKeypoint(kp, 10, 0.30f, 0.70f, 0.60f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
-
-    // Only one wrist above nose.
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.20f, 0.30f, 0.60f);
-    SetKeypoint(kp, 10, 0.40f, 0.70f, 0.60f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
-
-    // Left wrist below nose, right wrist above: fails the left-height condition.
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.40f, 0.30f, 0.60f);
-    SetKeypoint(kp, 10, 0.20f, 0.70f, 0.60f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
-
-    // Right wrist confidence at/below threshold while left is confident.
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.20f, 0.30f, 0.60f);
-    SetKeypoint(kp, 10, 0.20f, 0.70f, 0.50f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
-
-    // Each wrist height must be strictly above the nose.
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.30f, 0.30f, 0.60f);
-    SetKeypoint(kp, 10, 0.20f, 0.70f, 0.60f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
-
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.20f, 0.30f, 0.60f);
-    SetKeypoint(kp, 10, 0.30f, 0.70f, 0.60f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_FALSE(pose.stretching);
-
-    // Confidence between 0.50 and 0.55 is still acceptable.
-    MakeDefaultKeypoints(kp);
-    SetKeypoint(kp, 9, 0.20f, 0.30f, 0.52f);
-    SetKeypoint(kp, 10, 0.20f, 0.70f, 0.52f);
-    FatigueFSM_ComputePose(kp, &pose);
-    CHECK_TRUE(pose.stretching);
+    // 清空瞬时状态后重新累计，保留校准基准。
+    Posture_SetBaseline(&analyzer, 0.25f, 0.15f);
+    Posture_ClearTransient(&analyzer);
+    CHECK_EQ(analyzer.ring_count, 0);
+    CHECK_FALSE(analyzer.last_flags.leaning);
+    CHECK_TRUE(analyzer.has_baseline);
+    CHECK_NEAR(analyzer.base_shoulder_width, 0.25f, 1e-5f);
 }
+
+// ============================================================================
+// WorkLoadEngine / FatigueFSM
+// ============================================================================
 
 TEST_CASE(FatigueFSM_Init_DefaultsAndValidation)
 {
@@ -210,584 +326,284 @@ TEST_CASE(FatigueFSM_Init_DefaultsAndValidation)
     FatigueFSM_Init(&fsm, 0.0f, 0.0f);
     CHECK_NEAR(fsm.work_duration_sec, 3000.0f, 1e-4f);
     CHECK_NEAR(fsm.rest_duration_sec, 600.0f, 1e-4f);
-    CHECK_NEAR(fsm.base_shoulder_width, 0.20f, 1e-5f);
-    CHECK_NEAR(fsm.base_neck_dy, 0.12f, 1e-5f);
-    CHECK_FALSE(fsm.has_baseline);
-    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
     CHECK_EQ((int)fsm.last_state, (int)FSM_NORMAL_WORK);
-    CHECK_EQ(fsm.ring_count, 0);
-    CHECK_EQ(fsm.away_sample_count, 0);
-    CHECK_FALSE(fsm.last_flags.leaning);
-    CHECK_FALSE(fsm.last_flags.head_down);
-    CHECK_FALSE(fsm.last_flags.stiff);
+    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
+    CHECK_FALSE(fsm.load.reminder_active);
 
     FatigueFSM custom = {};
     FatigueFSM_Init(&custom, 100.0f, 50.0f);
     CHECK_NEAR(custom.work_duration_sec, 100.0f, 1e-5f);
     CHECK_NEAR(custom.rest_duration_sec, 50.0f, 1e-5f);
 
-    // Duration exactly 1.0 is not greater than the 1.0 threshold -> defaults.
+    // 恰好 1.0 不大于阈值，回退默认节律。
     FatigueFSM boundary = {};
     FatigueFSM_Init(&boundary, 1.0f, 1.0f);
     CHECK_NEAR(boundary.work_duration_sec, 3000.0f, 1e-4f);
-    CHECK_NEAR(boundary.rest_duration_sec, 600.0f, 1e-4f);
 
     FatigueFSM_Init(nullptr, 100.0f, 50.0f);
-}
-
-TEST_CASE(FatigueFSM_BaselineAndScoreAccessors)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-
-    FatigueFSM_SetBaseline(nullptr, 0.25f, 0.15f);
-    FatigueFSM_SetBaseline(&fsm, 0.0f, 0.15f);
-    FatigueFSM_SetBaseline(&fsm, 0.25f, 0.0f);
-    FatigueFSM_SetBaseline(&fsm, -0.25f, -0.15f);
-    CHECK_FALSE(fsm.has_baseline);
-    CHECK_NEAR(fsm.base_shoulder_width, 0.20f, 1e-5f);
-
-    FatigueFSM_SetBaseline(&fsm, 0.25f, 0.15f);
-    CHECK_TRUE(fsm.has_baseline);
-    CHECK_NEAR(fsm.base_shoulder_width, 0.25f, 1e-5f);
-    CHECK_NEAR(fsm.base_neck_dy, 0.15f, 1e-5f);
-
-    fsm.fatigue_score = 42.5f;
-    CHECK_NEAR(FatigueFSM_GetScore(&fsm), 42.5f, 1e-5f);
-    CHECK_NEAR(FatigueFSM_GetScore(nullptr), 0.0f, 1e-6f);
 }
 
 TEST_CASE(FatigueFSM_Update_InvalidArguments)
 {
     FatigueFSM fsm;
     FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    PoseDescriptor pose = MakePose();
     FsmState state = FSM_AWAY_RESTING;
     const float before = fsm.fatigue_score;
 
-    CHECK_FALSE(FatigueFSM_Update(nullptr, &pose, 8.0f, &state));
-    CHECK_FALSE(FatigueFSM_Update(&fsm, nullptr, 8.0f, &state));
-    CHECK_FALSE(FatigueFSM_Update(nullptr, nullptr, 8.0f, nullptr));
-    CHECK_FALSE(FatigueFSM_Update(&fsm, &pose, 8.0f, nullptr));
-    CHECK_FALSE(FatigueFSM_Update(&fsm, &pose, 0.0f, &state));
-    CHECK_FALSE(FatigueFSM_Update(&fsm, &pose, -1.0f, &state));
+    CHECK_FALSE(FatigueFSM_Update(nullptr, PRESENCE_PRESENT, nullptr, 8.0f, &state));
+    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, nullptr));
+    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 0.0f, &state));
+    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, -1.0f, &state));
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.fatigue_score, before, 1e-6f);
 }
 
-TEST_CASE(FatigueFSM_Update_NormalAccumulation)
+TEST_CASE(FatigueFSM_PresentGrowsRegardlessOfPosture)
 {
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 2700.0f, 180.0f);
-    PoseDescriptor pose = MakePose();
-    FsmState state = FSM_SLOUCHING;
-
-    CHECK_TRUE(FatigueFSM_Update(&fsm, &pose, 8.0f, &state));
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-    CHECK_NEAR(fsm.fatigue_score, 100.0f / 2700.0f * 8.0f, 1e-5f);
-    CHECK_EQ(fsm.ring_count, 1);
-    CHECK_FALSE(fsm.last_flags.leaning);
-    CHECK_FALSE(fsm.last_flags.head_down);
-    CHECK_FALSE(fsm.last_flags.stiff);
-
-    CHECK_TRUE(FatigueFSM_Update(&fsm, &pose, 8.0f, &state));
-    CHECK_NEAR(fsm.fatigue_score, 100.0f / 2700.0f * 16.0f, 1e-5f);
-    CHECK_EQ(fsm.ring_count, 2);
-}
-
-TEST_CASE(FatigueFSM_Update_LeaningDetection)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    PoseDescriptor pose = MakePose();
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
     FsmState state = FSM_NORMAL_WORK;
 
-    // 0.22 < 1.15 * 0.20 is not leaning.
-    pose.shoulder_width = 0.22f;
-    CHECK_TRUE(FatigueFSM_Update(&fsm, &pose, 8.0f, &state));
-    CHECK_FALSE(fsm.last_flags.leaning);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-    CHECK_NEAR(fsm.fatigue_score, 8.0f, 1e-4f);
-
-    // 0.24 > 1.15 * 0.20 triggers leaning and 1.5x accumulation.
-    pose.shoulder_width = 0.24f;
-    CHECK_TRUE(FatigueFSM_Update(&fsm, &pose, 8.0f, &state));
-    CHECK_TRUE(fsm.last_flags.leaning);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-    CHECK_NEAR(fsm.fatigue_score, 8.0f + 12.0f, 1e-4f);
-
-    // Boundary: shoulder == 1.15 * base is not leaning (strict >).
-    FatigueFSM boundary;
-    FatigueFSM_Init(&boundary, 100.0f, 180.0f);
-    PoseDescriptor edge = MakePose();
-    edge.shoulder_width = 1.15f * 0.20f;
-    CHECK_TRUE(FatigueFSM_Update(&boundary, &edge, 1.0f, &state));
-    CHECK_FALSE(boundary.last_flags.leaning);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-}
-
-TEST_CASE(FatigueFSM_Update_HeadDownAbsoluteAndRatio)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    FatigueFSM_SetBaseline(&fsm, 0.20f, 0.12f);
-    PoseDescriptor pose = MakePose();
-    FsmState state = FSM_NORMAL_WORK;
-
-    // Clearly below 0.78 * 0.12 -> head down.
-    pose.shoulder_width = 0.20f;
-    pose.neck_dy = 0.09f;
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_TRUE(fsm.last_flags.head_down);
-    CHECK_FALSE(fsm.last_flags.leaning);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-
-    // Clearly above both thresholds -> normal.
-    pose.neck_dy = 0.11f;
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_FALSE(fsm.last_flags.head_down);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-
-    // Ratio-only branch: absolute threshold passes but neck/shoulder ratio is low.
-    // base ratio = 0.6; 0.098 / 0.22 = 0.445 < 0.468, while 0.098 > 0.0936.
-    pose.shoulder_width = 0.22f;
-    pose.neck_dy = 0.098f;
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_FALSE(fsm.last_flags.leaning);
-    CHECK_TRUE(fsm.last_flags.head_down);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-}
-
-TEST_CASE(FatigueFSM_Update_StretchReward)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    PoseDescriptor pose = MakePose();
-
-    FsmState state = FSM_NORMAL_WORK;
-    FatigueFSM_Update(&fsm, &pose, 16.0f, &state);
-    CHECK_NEAR(fsm.fatigue_score, 16.0f, 1e-4f);
-
-    pose.stretching = true;
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_NEAR(fsm.fatigue_score, 1.0f, 1e-4f);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-    CHECK_FALSE(fsm.last_flags.leaning);
-
-    // Reward clamps at zero.
-    FatigueFSM fsm2;
-    FatigueFSM_Init(&fsm2, 100.0f, 180.0f);
-    fsm2.fatigue_score = 5.0f;
-    pose.stretching = true;
-    FatigueFSM_Update(&fsm2, &pose, 8.0f, &state);
-    CHECK_NEAR(fsm2.fatigue_score, 0.0f, 1e-6f);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-
-    // Stretching still reports the geometric flags and overrides slouching.
-    FatigueFSM fsm3;
-    FatigueFSM_Init(&fsm3, 100.0f, 180.0f);
-    fsm3.fatigue_score = 20.0f;
-    PoseDescriptor lean = MakePose();
-    lean.shoulder_width = 0.24f;
-    lean.stretching = true;
-    FatigueFSM_Update(&fsm3, &lean, 8.0f, &state);
-    CHECK_TRUE(fsm3.last_flags.leaning);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-    CHECK_NEAR(fsm3.fatigue_score, 5.0f, 1e-4f);
-}
-
-TEST_CASE(FatigueFSM_Update_StiffnessDetection)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    PoseDescriptor pose = MakePose();
-    FsmState state = FSM_NORMAL_WORK;
-
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        FatigueFSM_Update(&fsm, &pose, 1.0f, &state);
-        if (i + 1 < EG_STIFFNESS_WINDOW) {
-            CHECK_FALSE(fsm.last_flags.stiff);
+    // 50 分钟末帧正好达到 100：该帧触发提醒，后续帧不再重复触发。
+    for (int i = 0; i < 375; ++i) {
+        CHECK_TRUE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state));
+        if (i + 1 < 375) {
+            CHECK_FALSE(fsm.load.reminder_fired);
         }
     }
-    CHECK_EQ(fsm.ring_count, EG_STIFFNESS_WINDOW);
-    CHECK_TRUE(fsm.last_flags.stiff);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-
-    // Ring buffer wraps and keeps detecting stiffness.
-    for (int i = 0; i < 12; ++i) {
-        FatigueFSM_Update(&fsm, &pose, 1.0f, &state);
-    }
-    CHECK_EQ(fsm.ring_count, EG_STIFFNESS_WINDOW);
-    CHECK_TRUE(fsm.last_flags.stiff);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    CHECK_NEAR(fsm.fatigue_score, 100.0f, 0.1f);
+    CHECK_TRUE(fsm.load.reminder_active);
+    CHECK_TRUE(fsm.load.reminder_fired);
 }
 
-TEST_CASE(FatigueFSM_Update_StiffnessRejectsMovement)
-{
-    FsmState state = FSM_NORMAL_WORK;
-
-    // Center movement above threshold.
-    FatigueFSM center;
-    FatigueFSM_Init(&center, 100.0f, 180.0f);
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        PoseDescriptor pose = MakePose();
-        pose.center_x = (i % 2 == 0) ? 0.50f : 0.60f;
-        FatigueFSM_Update(&center, &pose, 1.0f, &state);
-    }
-    CHECK_EQ(center.ring_count, EG_STIFFNESS_WINDOW);
-    CHECK_FALSE(center.last_flags.stiff);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-
-    // Small center movement (sigma 0.01) is still above the 0.008 threshold.
-    FatigueFSM jitter;
-    FatigueFSM_Init(&jitter, 100.0f, 180.0f);
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        PoseDescriptor pose = MakePose();
-        pose.center_x = (i % 2 == 0) ? 0.50f : 0.52f;
-        FatigueFSM_Update(&jitter, &pose, 1.0f, &state);
-    }
-    CHECK_FALSE(jitter.last_flags.stiff);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-
-    // Nose movement above threshold while center/shoulders stay still.
-    FatigueFSM nose;
-    FatigueFSM_Init(&nose, 100.0f, 180.0f);
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        PoseDescriptor pose = MakePose();
-        pose.nose_x = (i % 2 == 0) ? 0.50f : 0.54f;
-        FatigueFSM_Update(&nose, &pose, 1.0f, &state);
-    }
-    CHECK_FALSE(nose.last_flags.stiff);
-
-    // Shoulder-width movement above threshold (kept below lean threshold).
-    FatigueFSM shoulder;
-    FatigueFSM_Init(&shoulder, 100.0f, 180.0f);
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        PoseDescriptor pose = MakePose();
-        pose.shoulder_width = (i % 2 == 0) ? 0.20f : 0.225f;
-        FatigueFSM_Update(&shoulder, &pose, 1.0f, &state);
-    }
-    CHECK_FALSE(shoulder.last_flags.stiff);
-    CHECK_FALSE(shoulder.last_flags.leaning);
-}
-
-TEST_CASE(FatigueFSM_Update_AwayRecoveryAndReset)
+TEST_CASE(FatigueFSM_PresentWithUnavailablePostureStillGrows)
 {
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 80.0f); // normal +1/s, recovery 1.25/s
-    PoseDescriptor pose = MakePose();
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
     FsmState state = FSM_NORMAL_WORK;
 
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+    // 姿态不可用（posture == NULL）：基础工作负荷仍按 PRESENT 增长，状态保持正常。
+    for (int i = 0; i < 10; ++i) {
+        FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+    }
+    CHECK_NEAR(fsm.fatigue_score, 80.0f / 30.0f, 1e-3f);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    CHECK_NEAR(fsm.load.posture_load, 0.0f, 1e-6f);
+}
+
+TEST_CASE(FatigueFSM_PoorPostureMarksStateAndSeparateLoad)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
+    FsmState state = FSM_NORMAL_WORK;
+    PostureFlags leaning = {true, false, false};
+
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, &leaning, 8.0f, &state);
+    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
+    CHECK_TRUE(fsm.last_flags.leaning);
+    // 基础负荷增长速率不变；姿态负荷独立增长。
+    CHECK_NEAR(fsm.fatigue_score, 100.0f / 3000.0f * 8.0f, 1e-5f);
+    CHECK_TRUE(fsm.load.posture_load > 0.0f);
+
+    PostureFlags normal = {};
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, &normal, 8.0f, &state);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    CHECK_FALSE(fsm.last_flags.leaning);
+}
+
+TEST_CASE(FatigueFSM_AwayRecoveryRequiresTwoAbsentSamples)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 100.0f, 80.0f);  // 工作 +1/s，恢复 1.25/s
+    FsmState state = FSM_NORMAL_WORK;
+
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
     CHECK_NEAR(fsm.fatigue_score, 16.0f, 1e-4f);
 
-    // First missing sample preserves state and does not decay score.
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    // 第一帧 ABSENT：只计数，不恢复、不切换状态。
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_EQ(fsm.away_sample_count, 1);
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
     CHECK_NEAR(fsm.fatigue_score, 16.0f, 1e-4f);
 
-    // Second consecutive missing sample enters AWAY_RESTING and decays 10 points.
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    // 第二帧 ABSENT：进入恢复并按恢复速率下降。
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
-    CHECK_EQ(fsm.away_sample_count, 2);
     CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
     CHECK_NEAR(fsm.fatigue_score, 6.0f, 1e-4f);
-    CHECK_EQ(fsm.ring_count, 0);
 
-    // Third sample clamps score at zero and resets away elapsed.
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    // 继续离席到零：负荷清零；恢复进度保留到确认返回。
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
-    CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
+    CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
 }
 
-TEST_CASE(FatigueFSM_Update_AwayProgressSurvivesSinglePresentFlicker)
+TEST_CASE(FatigueFSM_UnknownBreaksConsecutiveConfirmation)
 {
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 80.0f); // normal +1/s, recovery 1.25/s
-    PoseDescriptor pose = MakePose();
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
+    FatigueFSM_Init(&fsm, 100.0f, 80.0f);
     FsmState state = FSM_NORMAL_WORK;
 
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state); // score 16
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state); // AWAY, elapsed 8, score 6
+    // ABSENT -> UNKNOWN -> ABSENT 不等于连续两次 ABSENT。
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    CHECK_EQ(fsm.away_sample_count, 1);
+    FatigueFSM_Update(&fsm, PRESENCE_UNKNOWN, nullptr, 8.0f, &state);
+    CHECK_EQ(fsm.away_sample_count, 0);
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    CHECK_EQ(fsm.away_sample_count, 1);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+
+    // 需要真正的连续两帧 ABSENT 才进入恢复。
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+
+    // PRESENT -> UNKNOWN -> PRESENT 同样不构成连续返回确认。
+    FatigueFSM back;
+    FatigueFSM_Init(&back, 100.0f, 80.0f);
+    back.fatigue_score = 40.0f;
+    back.load.work_load = 40.0f;
+    FsmState s2 = FSM_NORMAL_WORK;
+    FatigueFSM_Update(&back, PRESENCE_ABSENT, nullptr, 8.0f, &s2);
+    FatigueFSM_Update(&back, PRESENCE_ABSENT, nullptr, 8.0f, &s2);  // AWAY
+    FatigueFSM_Update(&back, PRESENCE_PRESENT, nullptr, 8.0f, &s2);
+    CHECK_EQ(back.present_sample_count, 1);
+    // 恢复中首次 PRESENT：暂停恢复，不立即计入工作。
+    CHECK_NEAR(back.fatigue_score, 30.0f, 1e-4f);
+    FatigueFSM_Update(&back, PRESENCE_UNKNOWN, nullptr, 8.0f, &s2);
+    CHECK_EQ(back.present_sample_count, 0);
+    // 确认中断后再次 PRESENT：重新开始确认，仍不计入工作。
+    FatigueFSM_Update(&back, PRESENCE_PRESENT, nullptr, 8.0f, &s2);
+    CHECK_EQ(back.present_sample_count, 1);
+    CHECK_NEAR(back.fatigue_score, 30.0f, 1e-4f);
+    // 连续第二帧 PRESENT 才退出恢复并清空离席进度。
+    FatigueFSM_Update(&back, PRESENCE_PRESENT, nullptr, 8.0f, &s2);
+    CHECK_EQ(back.present_sample_count, 2);
+    CHECK_NEAR(back.away_elapsed_sec, 0.0f, 1e-6f);
+    CHECK_EQ((int)s2, (int)FSM_NORMAL_WORK);
+}
+
+TEST_CASE(FatigueFSM_UnknownFreezesLoad)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
+    fsm.fatigue_score = 80.0f;
+    fsm.load.work_load = 80.0f;
+    FsmState state = FSM_NORMAL_WORK;
+
+    for (int i = 0; i < 30; ++i) {
+        FatigueFSM_Update(&fsm, PRESENCE_UNKNOWN, nullptr, 8.0f, &state);
+    }
+    CHECK_NEAR(fsm.fatigue_score, 80.0f, 1e-6f);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    CHECK_FALSE(fsm.load.reminder_active);
+
+    // 持续 UNKNOWN 不会永远卡在恢复状态，也不清零恢复进度。
+    FatigueFSM rec;
+    FatigueFSM_Init(&rec, 3000.0f, 600.0f);
+    rec.fatigue_score = 100.0f;
+    rec.load.work_load = 100.0f;
+    FsmState s2 = FSM_NORMAL_WORK;
+    FatigueFSM_Update(&rec, PRESENCE_ABSENT, nullptr, 8.0f, &s2);
+    FatigueFSM_Update(&rec, PRESENCE_ABSENT, nullptr, 8.0f, &s2);
+    CHECK_EQ((int)s2, (int)FSM_AWAY_RESTING);
+    const float elapsed = rec.away_elapsed_sec;
+    FatigueFSM_Update(&rec, PRESENCE_UNKNOWN, nullptr, 8.0f, &s2);
+    CHECK_TRUE(s2 != FSM_AWAY_RESTING);
+    CHECK_NEAR(rec.away_elapsed_sec, elapsed, 1e-6f);
+}
+
+TEST_CASE(FatigueFSM_AwayProgressSurvivesSinglePresentFlicker)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 100.0f, 80.0f);  // 工作 +1/s，恢复 1.25/s
+    FsmState state = FSM_NORMAL_WORK;
+
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);  // 16
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);   // AWAY: 6, elapsed 8
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
     CHECK_NEAR(fsm.fatigue_score, 6.0f, 1e-4f);
 
-    // 单帧在位抖动：恢复进度不清零，但不继续衰减。
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_EQ(fsm.away_sample_count, 0);
+    // 单帧在位抖动：暂停恢复、不清空恢复进度、不计入工作。
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
     CHECK_EQ(fsm.present_sample_count, 1);
     CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
-    CHECK_NEAR(fsm.fatigue_score, 14.0f, 1e-4f);
+    CHECK_NEAR(fsm.fatigue_score, 6.0f, 1e-4f);
+    CHECK_TRUE(state != FSM_AWAY_RESTING);
 
-    // 再次离开时在原有恢复进度上继续累计。
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+    // 再次离开：重新确认后回到恢复态，在原有恢复进度上继续累计。
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
-    CHECK_NEAR(fsm.fatigue_score, 4.0f, 1e-4f);
+    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-4f);
 
-    // 连续两帧确认在位后才清空恢复进度。
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+    // 连续两帧确认在位：清空恢复进度并恢复工作累计。
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
     CHECK_EQ(fsm.present_sample_count, 2);
     CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
-}
-
-TEST_CASE(FatigueFSM_Update_AwayRestDurationForcesZero)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 16.0f); // recovery 6.25/s
-    PoseDescriptor pose = MakePose();
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
-    FsmState state = FSM_NORMAL_WORK;
-
-    FatigueFSM_Update(&fsm, &pose, 150.0f, &state); // score 150
-    CHECK_NEAR(fsm.fatigue_score, 150.0f, 1e-4f);
-
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    CHECK_NEAR(fsm.fatigue_score, 150.0f, 1e-4f);
-
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state); // away_elapsed=8, score=100
-    CHECK_NEAR(fsm.fatigue_score, 100.0f, 1e-4f);
-    CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
-
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state); // away_elapsed=16 >= rest
-    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
-    CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
-}
-
-TEST_CASE(FatigueFSM_Update_ReappearAndStatePreservation)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 80.0f);
-    PoseDescriptor leaning = MakePose();
-    leaning.shoulder_width = 0.24f;
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
-    FsmState state = FSM_NORMAL_WORK;
-
-    FatigueFSM_Update(&fsm, &leaning, 8.0f, &state);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-
-    // One absent sample keeps SLOUCHING.
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-    CHECK_EQ(fsm.away_sample_count, 1);
-
-    // Reappearing resets away tracking and resumes accumulation.
-    PoseDescriptor normal = MakePose();
-    const float before = fsm.fatigue_score;
-    FatigueFSM_Update(&fsm, &normal, 8.0f, &state);
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-    CHECK_EQ(fsm.away_sample_count, 0);
-    CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
-    CHECK_NEAR(fsm.fatigue_score, before + 8.0f, 1e-4f);
-
-    // Two absent samples after that enter AWAY_RESTING.
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+    CHECK_TRUE(fsm.fatigue_score > 0.0f);
 }
 
-TEST_CASE(FatigueFSM_ResetClearsTransientStateButKeepsBaseline)
+TEST_CASE(FatigueFSM_ReminderHysteresis)
 {
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 80.0f);
-    FatigueFSM_SetBaseline(&fsm, 0.25f, 0.15f);
-    PoseDescriptor leaning = MakePose();
-    leaning.shoulder_width = 0.30f;
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
-    FsmState state = FSM_NORMAL_WORK;
-    FatigueFSM_Update(&fsm, &leaning, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &leaning, 8.0f, &state);
-    CHECK_TRUE(fsm.last_flags.leaning);
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    CHECK_EQ(fsm.away_sample_count, 1);
-    CHECK_FALSE(fsm.last_flags.leaning);
-
-    FatigueFSM_Reset(&fsm);
-    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
-    CHECK_EQ(fsm.away_sample_count, 0);
-    CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
-    CHECK_EQ(fsm.ring_count, 0);
-    CHECK_EQ(fsm.ring_head, 0);
-    CHECK_EQ((int)fsm.last_state, (int)FSM_NORMAL_WORK);
-    CHECK_FALSE(fsm.last_flags.leaning);
-    CHECK_FALSE(fsm.last_flags.head_down);
-    CHECK_FALSE(fsm.last_flags.stiff);
-    CHECK_TRUE(fsm.has_baseline);
-    CHECK_NEAR(fsm.base_shoulder_width, 0.25f, 1e-5f);
-
-    FatigueFSM_Reset(nullptr);
-}
-
-TEST_CASE(FatigueFSM_TickUnknownBehavior)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    PoseDescriptor leaning = MakePose();
-    leaning.shoulder_width = 0.24f;
+    FatigueFSM_Init(&fsm, 100.0f, 80.0f);  // 工作 +1/s，恢复 1.25/s
     FsmState state = FSM_NORMAL_WORK;
 
-    FatigueFSM_Update(&fsm, &leaning, 8.0f, &state);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-    CHECK_TRUE(fsm.last_flags.leaning);
-    CHECK_EQ(fsm.ring_count, 1);
+    // 99 不触发。
+    fsm.fatigue_score = 99.0f;
+    fsm.load.work_load = 99.0f;
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 0.5f, &state);
+    CHECK_FALSE(fsm.load.reminder_active);
+    CHECK_FALSE(fsm.load.reminder_fired);
 
-    FatigueFSM_TickUnknown(&fsm, 4.0f, &state);
-    CHECK_NEAR(fsm.fatigue_score, 12.0f, 1e-4f);
-    CHECK_EQ((int)state, (int)FSM_SLOUCHING);
-    CHECK_EQ(fsm.ring_count, 0);
-    CHECK_EQ(fsm.away_sample_count, 0);
-    CHECK_FALSE(fsm.last_flags.leaning);
+    // 跨过 100：触发一次。
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 1.0f, &state);
+    CHECK_TRUE(fsm.load.reminder_active);
+    CHECK_TRUE(fsm.load.reminder_fired);
 
-    // Invalid arguments leave state untouched.
-    FsmState sentinel = FSM_AWAY_RESTING;
-    const float scoreBefore = fsm.fatigue_score;
-    FatigueFSM_TickUnknown(nullptr, 4.0f, &sentinel);
-    CHECK_EQ((int)sentinel, (int)FSM_AWAY_RESTING);
-    FatigueFSM_TickUnknown(&fsm, 4.0f, nullptr);
-    FatigueFSM_TickUnknown(&fsm, 0.0f, &sentinel);
-    CHECK_EQ((int)sentinel, (int)FSM_AWAY_RESTING);
-    FatigueFSM_TickUnknown(&fsm, -2.0f, &sentinel);
-    CHECK_NEAR(fsm.fatigue_score, scoreBefore, 1e-6f);
-}
+    // 持续超过 100 不重复触发。
+    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 1.0f, &state);
+    CHECK_TRUE(fsm.load.reminder_active);
+    CHECK_FALSE(fsm.load.reminder_fired);
 
-TEST_CASE(FatigueFSM_Update_StiffnessExactThresholdBoundaries)
-{
-    FsmState state = FSM_NORMAL_WORK;
+    // UNKNOWN 不清除提醒、也不触发新提醒。
+    FatigueFSM_Update(&fsm, PRESENCE_UNKNOWN, nullptr, 8.0f, &state);
+    CHECK_TRUE(fsm.load.reminder_active);
+    CHECK_FALSE(fsm.load.reminder_fired);
 
-    // Alternating 0 / d produces stddev exactly d / 2 in IEEE double arithmetic.
-    // These hit the exact-equality boundaries of the three stiffness thresholds
-    // (strict '<' means equality is NOT stiff).
-    FatigueFSM center;
-    FatigueFSM_Init(&center, 100.0f, 180.0f);
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        PoseDescriptor pose = MakePose();
-        pose.center_x = (i % 2 == 0) ? 0.0f : 0.016f; // sigma == 0.008f
-        FatigueFSM_Update(&center, &pose, 1.0f, &state);
+    // 下降到 60 以上仍保持提醒（迟滞）：把负荷降到 60~100 区间内验证。
+    for (int i = 0; i < 30 && fsm.fatigue_score > 68.0f; ++i) {
+        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     }
-    CHECK_FALSE(center.last_flags.stiff);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    CHECK_TRUE(fsm.fatigue_score > 60.0f);
+    CHECK_TRUE(fsm.fatigue_score < 100.0f);
+    CHECK_TRUE(fsm.load.reminder_active);
 
-    FatigueFSM nose;
-    FatigueFSM_Init(&nose, 100.0f, 180.0f);
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        PoseDescriptor pose = MakePose();
-        pose.nose_x = (i % 2 == 0) ? 0.0f : 0.024f; // sigma == 0.012f
-        FatigueFSM_Update(&nose, &pose, 1.0f, &state);
+    // 降到 60 以下解除提醒。
+    for (int i = 0; i < 10 && fsm.fatigue_score > 55.0f; ++i) {
+        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     }
-    CHECK_FALSE(nose.last_flags.stiff);
+    CHECK_FALSE(fsm.load.reminder_active);
 
-    FatigueFSM shoulder;
-    FatigueFSM_Init(&shoulder, 100.0f, 180.0f);
-    for (int i = 0; i < EG_STIFFNESS_WINDOW; ++i) {
-        PoseDescriptor pose = MakePose();
-        pose.shoulder_width = (i % 2 == 0) ? 0.0f : 0.020f; // sigma == 0.010f
-        FatigueFSM_Update(&shoulder, &pose, 1.0f, &state);
+    // 再次达到 100 允许新一轮提醒。
+    bool firedAgain = false;
+    for (int i = 0; i < 30 && fsm.fatigue_score < 121.0f; ++i) {
+        FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+        if (fsm.load.reminder_fired) {
+            firedAgain = true;
+            CHECK_TRUE(fsm.fatigue_score >= 100.0f);
+        }
     }
-    CHECK_FALSE(shoulder.last_flags.stiff);
-}
-
-TEST_CASE(FatigueFSM_Update_HeadDownRatioExactBoundary)
-{
-    // base_ratio = 0.10 / 0.10 = 1.0; shoulder = 1.0; neck = 0.78
-    // -> ratio == HEAD_DOWN_RATIO * base_ratio exactly, strict '<' is false.
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    FatigueFSM_SetBaseline(&fsm, 0.10f, 0.10f);
-    PoseDescriptor pose = MakePose();
-    pose.shoulder_width = 1.0f;
-    pose.neck_dy = 0.78f;
-    FsmState state = FSM_NORMAL_WORK;
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_FALSE(fsm.last_flags.head_down);
-}
-
-TEST_CASE(FatigueFSM_Update_TinyBaselineAndZeroShoulderGuards)
-{
-    FsmState state = FSM_AWAY_RESTING;
-
-    // Tiny baseline shoulder width skips the ratio check via the base_w guard.
-    FatigueFSM tiny;
-    FatigueFSM_Init(&tiny, 100.0f, 180.0f);
-    FatigueFSM_SetBaseline(&tiny, 1.0e-5f, 0.12f);
-    PoseDescriptor pose = MakePose();
-    pose.shoulder_width = 1.0e-5f;
-    pose.neck_dy = 0.11f;
-    FatigueFSM_Update(&tiny, &pose, 8.0f, &state);
-    CHECK_FALSE(tiny.last_flags.leaning);
-    CHECK_FALSE(tiny.last_flags.head_down);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-
-    // Larger shoulder with a tiny baseline must still skip the ratio branch.
-    FatigueFSM tinyWide;
-    FatigueFSM_Init(&tinyWide, 100.0f, 180.0f);
-    FatigueFSM_SetBaseline(&tinyWide, 1.0e-5f, 0.12f);
-    pose = MakePose();
-    pose.shoulder_width = 0.20f;
-    pose.neck_dy = 0.11f;
-    FatigueFSM_Update(&tinyWide, &pose, 8.0f, &state);
-    CHECK_FALSE(tinyWide.last_flags.head_down);
-
-    // Boundary base_w == 1.0e-4 must not enter the ratio comparison.
-    FatigueFSM edge;
-    FatigueFSM_Init(&edge, 100.0f, 180.0f);
-    FatigueFSM_SetBaseline(&edge, 1.0e-4f, 0.12f);
-    pose = MakePose();
-    pose.shoulder_width = 0.20f;
-    pose.neck_dy = 0.11f;
-    FatigueFSM_Update(&edge, &pose, 8.0f, &state);
-    CHECK_FALSE(edge.last_flags.head_down);
-
-    // Absolute neck threshold equality with the ratio guard skipped.
-    FatigueFSM absEdge;
-    FatigueFSM_Init(&absEdge, 100.0f, 180.0f);
-    FatigueFSM_SetBaseline(&absEdge, 1.0e-5f, 0.12f);
-    pose = MakePose();
-    pose.shoulder_width = 1.0e-5f;
-    pose.neck_dy = 0.78f * 0.12f;
-    FatigueFSM_Update(&absEdge, &pose, 8.0f, &state);
-    CHECK_FALSE(absEdge.last_flags.head_down);
-
-    // Zero shoulder width skips the ratio check via the pose guard.
-    FatigueFSM zero;
-    FatigueFSM_Init(&zero, 100.0f, 180.0f);
-    pose = MakePose();
-    pose.shoulder_width = 0.0f;
-    pose.neck_dy = 0.11f;
-    FatigueFSM_Update(&zero, &pose, 8.0f, &state);
-    CHECK_FALSE(zero.last_flags.leaning);
-    CHECK_FALSE(zero.last_flags.head_down);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-}
-
-TEST_CASE(FatigueFSM_Update_AwayExactZeroScoreResetsElapsed)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 100.0f); // recovery = 1 point / second
-    PoseDescriptor pose = MakePose();
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
-    FsmState state = FSM_NORMAL_WORK;
-
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state); // score 8
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state); // score exactly 0, elapsed 8 < 100
-    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
-    CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
-    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+    CHECK_TRUE(firedAgain);
+    CHECK_TRUE(fsm.load.reminder_active);
 }
 
 TEST_CASE(FatigueFSM_ProductionSchedule_Work50MinRest10Min)
@@ -797,164 +613,99 @@ TEST_CASE(FatigueFSM_ProductionSchedule_Work50MinRest10Min)
     FatigueFSM fsm;
     FatigueFSM_Init(&fsm, static_cast<float>(EG_WORK_DURATION_SEC),
                     static_cast<float>(EG_REST_DURATION_SEC));
-    PoseDescriptor pose = MakePose();
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
     FsmState state = FSM_NORMAL_WORK;
 
-    // 375 * 8s = 3000s (50 min) at normal sitting with natural micro-movement
-    // reaches the reminder threshold (alternating center avoids the stiffness flag).
+    // 375 * 8s = 3000s（50 分钟）达到提醒阈值。
     for (int i = 0; i < 375; ++i) {
-        pose.center_x = (i % 2 == 0) ? 0.50f : 0.52f;
-        FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
     }
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
     CHECK_NEAR(fsm.fatigue_score, 100.0f, 0.1f);
+    CHECK_TRUE(fsm.load.reminder_active);
 
-    // About 5 min away recovers roughly half of full fatigue.
+    // 离席约 5 分钟恢复约一半。
     for (int i = 0; i < 38; ++i) {
-        FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     }
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.fatigue_score, 50.67f, 0.3f);
 
-    // Continuing past 10 min resets to zero.
+    // 继续超过 10 分钟恢复到 0。
     for (int i = 0; i < 40; ++i) {
-        FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
     }
     CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-4f);
+    CHECK_FALSE(fsm.load.reminder_active);
 }
 
-TEST_CASE(FatigueFSM_IsPoseUsable_GatesNoise)
+TEST_CASE(FatigueFSM_ResetClearsTransientStateButKeepsDuration)
 {
-    PoseDescriptor pose = MakePose();
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(nullptr));
-    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose));
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 100.0f, 80.0f);
+    fsm.fatigue_score = 55.0f;
+    fsm.load.work_load = 55.0f;
+    fsm.load.posture_load = 12.0f;
+    fsm.load.reminder_active = true;
+    fsm.away_sample_count = 1;
+    fsm.away_elapsed_sec = 24.0f;
+    fsm.last_state = FSM_AWAY_RESTING;
 
-    pose = MakePose();
-    pose.avg_confidence = 0.34f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
-    pose.avg_confidence = 0.35f;
-    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose));
+    FatigueFSM_Reset(&fsm);
+    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
+    CHECK_NEAR(fsm.load.work_load, 0.0f, 1e-6f);
+    CHECK_NEAR(fsm.load.posture_load, 0.0f, 1e-6f);
+    CHECK_FALSE(fsm.load.reminder_active);
+    CHECK_EQ(fsm.away_sample_count, 0);
+    CHECK_EQ(fsm.present_sample_count, 0);
+    CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
+    CHECK_EQ((int)fsm.last_state, (int)FSM_NORMAL_WORK);
+    CHECK_NEAR(fsm.work_duration_sec, 100.0f, 1e-5f);
+    CHECK_NEAR(fsm.rest_duration_sec, 80.0f, 1e-5f);
 
-    pose = MakePose();
-    pose.shoulder_width = 0.05f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
-    pose.shoulder_width = 0.06f;
-    CHECK_TRUE(FatigueFSM_IsPoseUsable(&pose));
-    pose.shoulder_width = 0.96f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
-
-    pose = MakePose();
-    pose.neck_dy = -0.61f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
-    pose.neck_dy = 0.91f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
-
-    pose = MakePose();
-    pose.center_x = 1.10f;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
-
-    pose = MakePose();
-    pose.present = false;
-    CHECK_FALSE(FatigueFSM_IsPoseUsable(&pose));
+    FatigueFSM_Reset(nullptr);
 }
 
-TEST_CASE(FatigueFSM_ClassifySample_SeparatesUncertainFromAbsent)
+TEST_CASE(FatigueFSM_SetScoreSyncsWorkLoadAndReminder)
 {
-    CHECK_EQ((int)FatigueFSM_ClassifySample(nullptr, 80.0f), (int)SAMPLE_UNCERTAIN);
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
+    FatigueFSM_SetScore(&fsm, 120.0f);
+    CHECK_NEAR(fsm.fatigue_score, 120.0f, 1e-5f);
+    CHECK_NEAR(fsm.load.work_load, 120.0f, 1e-5f);
+    CHECK_TRUE(fsm.load.reminder_active);
+    CHECK_FALSE(fsm.load.reminder_fired);
 
-    // 正常光照、清晰在位 → 可用。
+    FatigueFSM_SetScore(&fsm, -5.0f);
+    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
+    CHECK_FALSE(fsm.load.reminder_active);
+
+    CHECK_NEAR(FatigueFSM_GetScore(nullptr), 0.0f, 1e-6f);
+    CHECK_TRUE(FatigueFSM_GetLoad(nullptr) == nullptr);
+    CHECK_TRUE(FatigueFSM_GetLoad(&fsm) == &fsm.load);
+}
+
+TEST_CASE(FatigueFSM_ClassifySample_CompatibilityAdapter)
+{
     PoseDescriptor pose = MakePose();
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_OK);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_PRESENT);
 
-    // P0-1：下半身置信度不参与门控；仅上半身 7 点置信度决定可用性。
-    float kp[EG_KEYPOINT_COUNT][3] = {};
-    MakeDefaultKeypoints(kp);
-    for (int lower = 11; lower < EG_KEYPOINT_COUNT; ++lower) {
-        kp[lower][2] = 0.01f; // 髋/膝/踝被桌面遮挡
-    }
-    PoseDescriptor upper = {};
-    FatigueFSM_ComputePose(kp, &upper);
-    CHECK_TRUE(upper.avg_confidence > 0.35f);
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&upper, 80.0f), (int)SAMPLE_OK);
-
-    // 低置信且无有效人体：在正常光照下作为离开候选。
     pose = MakePose();
-    pose.present = false;
-    pose.avg_confidence = 0.24f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_ABSENT);
-
-    // 近全黑（luma < 10）→ 视觉不可信，不确定，不判离开。
-    pose.avg_confidence = 0.05f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 8.0f), (int)SAMPLE_UNCERTAIN);
-
-    // 真实离开场景：置信度 0.12~0.16 接近底噪 → 确认无人，允许离开恢复。
-    pose.avg_confidence = 0.14f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_ABSENT);
-    pose.avg_confidence = 0.16f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 30.0f), (int)SAMPLE_ABSENT);
-
-    // 可用性边界：恰好等于可用门槛时仍判离开候选。
     pose.avg_confidence = 0.20f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f), (int)SAMPLE_ABSENT);
-}
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_ABSENT);
 
-TEST_CASE(FatigueFSM_AwayDecaysFatigueAtRealConfidence)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
-    FatigueFSM_SetScore(&fsm, 100.0f);
-    FsmState state = FSM_NORMAL_WORK;
+    // 几何不可信且平均置信度低于底噪：无人候选，而不是姿态可用。
+    pose = MakePose();
+    pose.avg_confidence = 0.30f;
+    pose.shoulder_width = 0.01f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_ABSENT);
 
-    // 复现日志中的离席：置信度 0.12~0.16、present=false、光照正常。
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
-    const float confSequence[] = {0.14f, 0.16f, 0.12f, 0.14f, 0.13f};
-    for (float conf : confSequence) {
-        absent.avg_confidence = conf;
-        CHECK_EQ((int)FatigueFSM_ClassifySample(&absent, 60.0f), (int)SAMPLE_ABSENT);
-        (void)FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    }
-    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
-    // 5 帧 × 8s = 40s，其中首帧为确认延迟，其余 32s 按 100/600 衰减。
-    CHECK_TRUE(fsm.fatigue_score < 100.0f);
-    CHECK_NEAR(fsm.fatigue_score, 100.0f - (100.0f / 600.0f) * 32.0f, 0.2f);
-}
+    // 姿态几何不可信但置信度高于底噪：不确定，不当作在位的姿态可用信号。
+    pose = MakePose();
+    pose.shoulder_width = 0.01f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_UNKNOWN);
 
-TEST_CASE(FatigueFSM_UncertainNeverDecaysFatigue)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 3000.0f, 600.0f);
-    FatigueFSM_SetScore(&fsm, 80.0f);
-    FsmState state = FSM_NORMAL_WORK;
-
-    // 近全黑或几何不可信：连续多帧不积分、不衰减、不切换状态。
-    PoseDescriptor lowConf = MakePose();
-    lowConf.present = true;
-    lowConf.avg_confidence = 0.34f;
-    for (int i = 0; i < 20; ++i) {
-        CHECK_EQ((int)FatigueFSM_ClassifySample(&lowConf, 60.0f), (int)SAMPLE_UNCERTAIN);
-        FatigueFSM_TickUnknown(&fsm, 8.0f, &state);
-    }
-    CHECK_NEAR(fsm.fatigue_score, 80.0f, 1e-6f);
-    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
-}
-
-TEST_CASE(FatigueFSM_ScoreNeverGoesNegative)
-{
-    FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, 100.0f, 180.0f);
-    PoseDescriptor pose = MakePose();
-    pose.stretching = true;
-    FsmState state = FSM_NORMAL_WORK;
-    FatigueFSM_Update(&fsm, &pose, 8.0f, &state);
-    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
-
-    PoseDescriptor absent = MakePose();
-    absent.present = false;
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    FatigueFSM_Update(&fsm, &absent, 8.0f, &state);
-    CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
-    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
+    pose = MakePose();
+    pose.avg_confidence = 0.05f;
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 8.0f).state, (int)PRESENCE_UNKNOWN);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(nullptr, 80.0f).state, (int)PRESENCE_UNKNOWN);
 }

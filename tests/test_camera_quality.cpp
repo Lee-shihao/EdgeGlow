@@ -144,3 +144,22 @@ TEST_CASE(CameraWarmup_ConvergesOnlyAfterStableStreak)
     }
     CHECK_TRUE(converged);
 }
+
+TEST_CASE(CameraWarmup_OverexposedTransientNotConverged)
+{
+    // 遮挡移开后 AE 尚未回落：连续几帧“稳定地过曝”不能算收敛。
+    const auto overexposed = UniformSignature(32, 32, 245, 245, 245);
+    CHECK_TRUE(overexposed.luma >= CameraWarmup::kOverexposedLuma);
+    CHECK_FALSE(CameraWarmup::ShouldConverge(
+        true, overexposed, overexposed, 5, CameraWarmup::kStableStreakRequired));
+
+    // 亮度回落到正常区间后才允许收敛。
+    const auto normal = UniformSignature(32, 32, 110, 110, 110);
+    CHECK_TRUE(CameraWarmup::ShouldConverge(
+        true, normal, normal, 5, CameraWarmup::kStableStreakRequired));
+
+    // 恰好等于阈值：仍视为过曝（与 Presence 层“> 235 判 UNKNOWN”一致）。
+    const auto boundary = UniformSignature(32, 32, 235, 235, 235);
+    CHECK_FALSE(CameraWarmup::ShouldConverge(
+        true, boundary, boundary, 5, CameraWarmup::kStableStreakRequired));
+}

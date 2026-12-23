@@ -37,6 +37,8 @@ const UINT kStatusMessage = WM_APP + 2;
 const UINT_PTR kAnimationTimer = 2001;
 const double kPi = 3.14159265358979323846;
 const DWORD kWorkerExitTimeoutMs = 5000;
+const int kCalibrationMinFrames = 3;
+const int kCalibrationMaxFrames = 8;
 const ULONGLONG kFullscreenLogIntervalMs = 5000;
 
 struct InstanceMutexGuard {
@@ -107,6 +109,59 @@ void UpdateOverlayTelemetry(SharedState* state, float elapsedMs, bool visible,
     ReleaseSRWLockExclusive(&state->telemetry_lock);
 }
 
+struct CalibrationAccumulator {
+    int frames = 0;
+    float shoulder_sum = 0.0f;
+    float neck_sum = 0.0f;
+    float min_shoulder = 1e9f;
+    float max_shoulder = 0.0f;
+    float min_neck = 1e9f;
+    float max_neck = 0.0f;
+};
+
+void CalibrationAccumulator_Reset(CalibrationAccumulator* acc)
+{
+    *acc = CalibrationAccumulator{};
+}
+
+void CalibrationAccumulator_Add(CalibrationAccumulator* acc, const PoseDescriptor& pose)
+{
+    acc->shoulder_sum += pose.shoulder_width;
+    acc->neck_sum += pose.neck_dy;
+    if (pose.shoulder_width < acc->min_shoulder) acc->min_shoulder = pose.shoulder_width;
+    if (pose.shoulder_width > acc->max_shoulder) acc->max_shoulder = pose.shoulder_width;
+    if (pose.neck_dy < acc->min_neck) acc->min_neck = pose.neck_dy;
+    if (pose.neck_dy > acc->max_neck) acc->max_neck = pose.neck_dy;
+    ++acc->frames;
+}
+
+bool CalibrationAccumulator_IsConsistent(const CalibrationAccumulator* acc)
+{
+    if (acc->frames < 2) {
+        return false;
+    }
+    const float span_shoulder = acc->max_shoulder - acc->min_shoulder;
+    const float span_neck = acc->max_neck - acc->min_neck;
+    return span_shoulder <= 0.02f && span_neck <= 0.02f;
+}
+
+void CalibrationAccumulator_Mean(const CalibrationAccumulator* acc,
+                                 float* out_shoulder, float* out_neck)
+{
+    const float count = static_cast<float>(acc->frames > 0 ? acc->frames : 1);
+    *out_shoulder = acc->shoulder_sum / count;
+    *out_neck = acc->neck_sum / count;
+}
+
+const wchar_t* PresenceText(PresenceState state)
+{
+    switch (state) {
+    case PRESENCE_PRESENT: return L"PRESENT";
+    case PRESENCE_ABSENT:  return L"ABSENT";
+    default:               return L"UNKNOWN";
+    }
+}
+
 unsigned __stdcall WorkerThread(void* parameter)
 {
     SharedState* state = static_cast<SharedState*>(parameter);
@@ -162,6 +217,10 @@ unsigned __stdcall WorkerThread(void* parameter)
     FatigueFSM fsm;
     FatigueFSM_Init(&fsm, static_cast<float>(EG_WORK_DURATION_SEC),
                     static_cast<float>(EG_REST_DURATION_SEC));
+    PostureAnalyzer postureAnalyzer;
+    Posture_Init(&postureAnalyzer);
+    CalibrationAccumulator calibration;
+    CalibrationAccumulator_Reset(&calibration);
     FatigueState persistedState = {};
     if (FatigueState_Load(&persistedState)) {
         const float restoredScore = FatigueState_ApplyOfflineDecay(
@@ -181,7 +240,7 @@ unsigned __stdcall WorkerThread(void* parameter)
     }
     (void)FatigueState_Save(FatigueFSM_GetScore(&fsm));
     if (config->has_baseline) {
-        FatigueFSM_SetBaseline(&fsm, config->base_shoulder_width, config->base_neck_dy);
+        Posture_SetBaseline(&postureAnalyzer, config->base_shoulder_width, config->base_neck_dy);
         AcquireSRWLockExclusive(&state->calib_lock);
         state->has_baseline = true;
         state->baseline_pose.shoulder_width_px = config->base_shoulder_width;
@@ -254,7 +313,9 @@ unsigned __stdcall WorkerThread(void* parameter)
 
             if (state->reset_request.exchange(false)) {
                 FatigueFSM_Reset(&fsm);
-                LOG_INFO(L"Fatigue score reset by user");
+                Posture_Reset(&postureAnalyzer);
+                WorkStats_OnReset(&stats);
+                LOG_INFO(L"Work load reset by user");
                 saveFatigueState();
             }
             if (state->calibrate_request.exchange(false)) {
@@ -302,7 +363,9 @@ unsigned __stdcall WorkerThread(void* parameter)
         if (!inferred) {
             if (state->reset_request.exchange(false)) {
                 FatigueFSM_Reset(&fsm);
-                LOG_INFO(L"Fatigue score reset by user");
+                Posture_Reset(&postureAnalyzer);
+                WorkStats_OnReset(&stats);
+                LOG_INFO(L"Work load reset by user");
                 saveFatigueState();
             }
             if (state->calibrate_request.exchange(false)) {
@@ -350,72 +413,82 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
 
         PoseDescriptor pose = {};
-        FatigueFSM_ComputePose(keypoints, &pose);
+        Posture_ComputeDescriptor(keypoints, &pose);
+        const PresenceResult presence = Presence_Evaluate(keypoints, averageLuma);
         SecureZeroMemory(keypoints, sizeof(keypoints));
-        const SampleVerdict verdict = FatigueFSM_ClassifySample(&pose, averageLuma);
+        const bool poseUsable = Posture_IsUsable(&pose);
+        const bool lowLight = !presence.image_usable;
 
         if (state->reset_request.exchange(false)) {
             FatigueFSM_Reset(&fsm);
+            Posture_Reset(&postureAnalyzer);
             WorkStats_OnReset(&stats);
-            LOG_INFO(L"Fatigue score reset by user");
+            LOG_INFO(L"Work load reset by user");
             saveFatigueState();
         }
         if (state->calibrate_request.exchange(false)) {
-            // 校准与运行时必须使用同一质量门控，避免坏帧污染并持久化基准。
-            if (verdict == SAMPLE_OK) {
-                FatigueFSM_SetBaseline(&fsm, pose.shoulder_width, pose.neck_dy);
-                const bool saved = Config_WriteBaseline(pose.shoulder_width, pose.neck_dy);
-                state->calib_status.store(saved ? 2 : 4);
-                AcquireSRWLockExclusive(&state->calib_lock);
-                state->has_baseline = true;
-                state->baseline_pose.shoulder_width_px = pose.shoulder_width;
-                state->baseline_pose.nose_to_shoulder_dy = pose.neck_dy;
-                ReleaseSRWLockExclusive(&state->calib_lock);
-                if (saved) {
-                    LOG_INFO(L"Calibration baseline saved: shoulder=%.4f neck=%.4f conf=%.3f",
-                             pose.shoulder_width, pose.neck_dy, pose.avg_confidence);
-                } else {
-                    state->calib_status.store(4);
-                    LOG_ERROR(L"Calibration baseline computed but config save failed");
+            // 多帧统计校准：只接受持续稳定且通过姿态质量门控的样本。
+            if (poseUsable) {
+                CalibrationAccumulator_Add(&calibration, pose);
+                if (CalibrationAccumulator_IsConsistent(&calibration) &&
+                    calibration.frames >= kCalibrationMinFrames) {
+                    float shoulderBaseline = 0.0f;
+                    float neckBaseline = 0.0f;
+                    CalibrationAccumulator_Mean(&calibration, &shoulderBaseline, &neckBaseline);
+                    Posture_SetBaseline(&postureAnalyzer, shoulderBaseline, neckBaseline);
+                    const bool saved = Config_WriteBaseline(shoulderBaseline, neckBaseline);
+                    state->calib_status.store(saved ? 2 : 4);
+                    AcquireSRWLockExclusive(&state->calib_lock);
+                    state->has_baseline = true;
+                    state->baseline_pose.shoulder_width_px = shoulderBaseline;
+                    state->baseline_pose.nose_to_shoulder_dy = neckBaseline;
+                    ReleaseSRWLockExclusive(&state->calib_lock);
+                    if (saved) {
+                        LOG_INFO(L"Calibration baseline saved: shoulder=%.4f neck=%.4f frames=%d",
+                                 shoulderBaseline, neckBaseline, calibration.frames);
+                    } else {
+                        LOG_ERROR(L"Calibration baseline computed but config save failed");
+                    }
+                    CalibrationAccumulator_Reset(&calibration);
+                } else if (calibration.frames >= kCalibrationMaxFrames) {
+                    state->calib_status.store(3);
+                    LOG_WARN(L"Calibration failed: unstable samples (frames=%d)",
+                             calibration.frames);
+                    CalibrationAccumulator_Reset(&calibration);
                 }
+            } else if (presence.state == PRESENCE_PRESENT) {
+                // 人在位但姿态暂不可用：保留已收集的稳定样本，等待下一帧。
             } else {
                 state->calib_status.store(3);
-                LOG_WARN(L"Calibration failed: no valid pose (verdict=%d present=%d "
-                         L"shoulder=%.4f neck=%.4f conf=%.3f luma=%.1f)",
-                         (int)verdict, pose.present ? 1 : 0, pose.shoulder_width,
-                         pose.neck_dy, pose.avg_confidence, averageLuma);
+                LOG_WARN(L"Calibration failed: no present person (presence=%d luma=%.1f)",
+                         (int)presence.state, averageLuma);
+                CalibrationAccumulator_Reset(&calibration);
             }
+        }
+
+        PostureFlags postureFlags = {};
+        const bool postureAvailable = poseUsable;
+        if (postureAvailable) {
+            Posture_Analyze(&postureAnalyzer, &pose, &postureFlags);
+        } else {
+            Posture_ClearTransient(&postureAnalyzer);
+            postureFlags = postureAnalyzer.last_flags;
         }
 
         FsmState fsmState = FSM_NORMAL_WORK;
-        const bool poseUsable = (verdict == SAMPLE_OK);
-        const bool lowLight = (verdict == SAMPLE_UNCERTAIN);
-        if (verdict == SAMPLE_ABSENT) {
-            // 非近全黑且确认无人：进入离开恢复并衰减疲劳。
-            (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
-            state->current_state.store(static_cast<AppState>(fsmState));
-        } else if (verdict == SAMPLE_OK) {
-            (void)FatigueFSM_Update(&fsm, &pose, dt, &fsmState);
-            state->current_state.store(static_cast<AppState>(fsmState));
-        } else {
-            // 暗光/低置信/几何不可信：不积分、不衰减、不切换状态。
-            FatigueFSM_TickUnknown(&fsm, dt, &fsmState);
-            if (fsmState == FSM_AWAY_RESTING) {
-                state->current_state.store(AppState::AWAY_RESTING);
-            } else if (fsmState == FSM_SLOUCHING) {
-                state->current_state.store(AppState::SLOUCHING);
-            } else {
-                state->current_state.store(AppState::NORMAL_WORK);
-            }
+        (void)FatigueFSM_Update(&fsm, presence.state,
+                                postureAvailable ? &postureFlags : nullptr, dt, &fsmState);
+        if (presence.state == PRESENCE_PRESENT && postureAvailable) {
+            postureAnalyzer.last_flags = postureFlags;
         }
+        state->current_state.store(static_cast<AppState>(fsmState));
+
         const float score = FatigueFSM_GetScore(&fsm);
         state->fatigue_score.store(score);
-
-        bool reminderFired = false;
-        const bool poorPosture = (verdict == SAMPLE_OK) &&
-                                 (fsm.last_flags.leaning || fsm.last_flags.head_down ||
-                                  fsm.last_flags.stiff);
-        WorkStats_OnSample(&stats, dt, verdict, poorPosture, score, &reminderFired);
+        state->reminder_active.store(fsm.load.reminder_active);
+        const bool reminderFired = fsm.load.reminder_fired;
+        const bool poorPosture = postureAvailable && Posture_IsAnyFlag(&postureFlags);
+        WorkStats_OnSample(&stats, dt, presence.state, poorPosture, score, reminderFired);
         if (reminderFired) {
             LOG_INFO(L"Reminder triggered (count today=%u)", stats.reminder_count);
         }
@@ -434,12 +507,13 @@ unsigned __stdcall WorkerThread(void* parameter)
             t.center_x = pose.center_x;
             t.center_y = pose.center_y;
             t.avg_confidence = pose.avg_confidence;
-            t.present = pose.present;
+            t.present = presence.state == PRESENCE_PRESENT;
+            t.presence_state = static_cast<int>(presence.state);
+            t.presence_confidence = presence.confidence;
             t.pose_usable = poseUsable;
-            t.stretching = pose.stretching;
-            t.leaning = fsm.last_flags.leaning;
-            t.head_down = fsm.last_flags.head_down;
-            t.stiff = fsm.last_flags.stiff;
+            t.leaning = postureFlags.leaning;
+            t.head_down = postureFlags.head_down;
+            t.static_posture = postureFlags.static_posture;
             t.low_light = lowLight;
             for (int i = 0; i < 7; ++i) {
                 t.keypoints[i].x = displayKeypoints[i][0];
@@ -457,16 +531,16 @@ unsigned __stdcall WorkerThread(void* parameter)
             previousState = currentAppState;
         }
 
-        LOG_INFO(L"采样完成：姿态 %ls，疲劳 %.1f%%，置信度 %.2f，采集 %.1f ms，推理 %.1f ms",
-                 AppStateText(currentAppState), score, pose.avg_confidence, captureMs, inferenceMs);
+        LOG_INFO(L"采样完成：感知 %ls，状态 %ls，工作负荷 %.1f，置信度 %.2f，采集 %.1f ms，推理 %.1f ms",
+                 PresenceText(presence.state), AppStateText(currentAppState), score,
+                 pose.avg_confidence, captureMs, inferenceMs);
 
-        LOG_DEBUG(L"Sample: state=%d score=%.1f luma=%.1f conf=%.2f verdict=%d present=%d W=%.3f D=%.3f "
-                  L"flags(L=%d H=%d S=%d) stretch=%d capMs=%.1f infMs=%.1f",
-                  (int)fsmState, score, averageLuma, pose.avg_confidence, (int)verdict,
-                  pose.present ? 1 : 0, pose.shoulder_width, pose.neck_dy,
-                  fsm.last_flags.leaning ? 1 : 0, fsm.last_flags.head_down ? 1 : 0,
-                  fsm.last_flags.stiff ? 1 : 0, pose.stretching ? 1 : 0,
-                  captureMs, inferenceMs);
+        LOG_DEBUG(L"Sample: state=%d presence=%ls load=%.1f luma=%.1f conf=%.2f usable=%d W=%.3f D=%.3f "
+                  L"flags(L=%d H=%d S=%d) capMs=%.1f infMs=%.1f",
+                  (int)fsmState, PresenceText(presence.state), score, averageLuma,
+                  pose.avg_confidence, poseUsable ? 1 : 0, pose.shoulder_width, pose.neck_dy,
+                  postureFlags.leaning ? 1 : 0, postureFlags.head_down ? 1 : 0,
+                  postureFlags.static_posture ? 1 : 0, captureMs, inferenceMs);
 
         if (g_hwnd != nullptr) {
             (void)PostMessageW(g_hwnd, kStatusMessage, 0,
@@ -494,14 +568,20 @@ void UpdateOverlayFrame()
     const bool systemSuspended = Tray_IsSystemSuspended();
     const AppState currentAppState = g_state.current_state.load();
     const bool meetingBusy = (currentAppState == AppState::PAUSED_MEETING);
+    const bool awayResting = (currentAppState == AppState::AWAY_RESTING);
+    const bool reminderActive = g_state.reminder_active.load();
     const bool overlayVisible = Overlay_IsVisible();
     bool fullscreenBlocked = false;
+
+    // 提醒带迟滞：由 WorkLoadEngine 的 reminder_active 决定触发/解除，
+    // 不因每次采样/UNKNOWN 重新计算，也不因离席恢复中短暂停顿而闪灭。
+    const bool wantReminder = reminderActive && !awayResting && !userPaused && !systemSuspended;
+    const float scoreForGlow = score < 100.0f ? 100.0f : score;
 
     // Only query when hidden: once our fullscreen layered windows are visible,
     // SHQueryUserNotificationState can report QUNS_BUSY for our own overlay and
     // would otherwise hide it immediately in a feedback loop.
-    if (!isTest && !userPaused && !systemSuspended && !meetingBusy &&
-        !overlayVisible && score >= 100.0f && g_overlayAvailable) {
+    if (!isTest && wantReminder && !meetingBusy && !overlayVisible && g_overlayAvailable) {
         QUERY_USER_NOTIFICATION_STATE notificationState = QUNS_NOT_PRESENT;
         if (SUCCEEDED(SHQueryUserNotificationState(&notificationState))) {
             if (notificationState == QUNS_RUNNING_D3D_FULL_SCREEN ||
@@ -518,9 +598,12 @@ void UpdateOverlayFrame()
         }
     }
 
-    const bool active = OverlayShouldShowReminder(score, preview, solid, userPaused,
-                                                  systemSuspended, meetingBusy,
-                                                  fullscreenBlocked);
+    // 提醒带迟滞：由 WorkLoadEngine 的 reminder_active 决定触发/解除。
+    // 传入虚高分数让 OverlayShouldShowReminder 只负责测试模式/暂停/全屏等开关，
+    // 避免把迟滞状态重新降级成“按分数判断”。
+    const bool active = OverlayShouldShowReminder(
+        wantReminder ? 100.0f : 0.0f, preview, solid,
+        userPaused, systemSuspended, meetingBusy, fullscreenBlocked);
     const bool suppressed = fullscreenBlocked;
 
     if (!g_overlayAvailable) {
@@ -548,7 +631,6 @@ void UpdateOverlayFrame()
         UpdateOverlayTelemetry(&g_state, elapsed, false, suppressed, Overlay_GetMonitorCount());
         return;
     }
-
     if (g_animationTimerId == 0) {
         g_animationTimerId = SetTimer(g_hwnd, kAnimationTimer, 33, nullptr);
         LOG_INFO(L"Overlay animation timer started (id=%llu)",
@@ -567,13 +649,13 @@ void UpdateOverlayFrame()
 
     const bool wasVisible = Overlay_IsVisible();
     const ULONGLONG start = GetTickCount64();
-    Overlay_Update(true, score, breath, color,
+    Overlay_Update(true, scoreForGlow, breath, color,
                    config->min_width_px, config->max_width_px, config->max_alpha,
                    solid ? OverlayRenderMode::SolidRed : OverlayRenderMode::Normal);
     const float elapsed = static_cast<float>(GetTickCount64() - start);
     if (!wasVisible) {
         LOG_INFO(L"Overlay activated (mode=%ls score=%.1f monitors=%d)",
-                 solid ? L"SolidRed" : L"Normal", score, Overlay_GetMonitorCount());
+                 solid ? L"SolidRed" : L"Normal", scoreForGlow, Overlay_GetMonitorCount());
     }
     UpdateOverlayTelemetry(&g_state, elapsed, true, false, Overlay_GetMonitorCount());
 }

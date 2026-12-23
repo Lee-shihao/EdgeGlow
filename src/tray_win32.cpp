@@ -306,12 +306,12 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     wchar_t subtitle[96] = {};
     if (paused) {
         (void)swprintf(subtitle, 96,
-                       EdgeGlow_Text(L"已暂停 · 疲劳度 %d%%",
-                                     L"Paused · Fatigue %d%%"), percent);
+                       EdgeGlow_Text(L"已暂停 · 工作负荷 %d",
+                                     L"Paused · Load %d"), percent);
     } else {
         (void)swprintf(subtitle, 96,
-                       EdgeGlow_Text(L"疲劳度 %d%% · %ls",
-                                     L"Fatigue %d%% · %ls"), percent,
+                       EdgeGlow_Text(L"工作负荷 %d · %ls",
+                                     L"Load %d · %ls"), percent,
                        g_lastPosture.c_str());
     }
     model.subtitle = subtitle;
@@ -368,7 +368,7 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     addCommand(EG_CMD_CALIBRATE,
                EdgeGlow_Text(L"校准标准坐姿", L"Calibrate posture"), L"", false);
     addCommand(EG_CMD_RESET,
-               EdgeGlow_Text(L"重置当前疲劳值", L"Reset fatigue"), L"", false);
+               EdgeGlow_Text(L"重置当前负荷", L"Reset work load"), L"", false);
     addSeparator();
     addCommand(EG_CMD_AUTOSTART,
                EdgeGlow_Text(L"开机自动启动", L"Start at login"), L"",
@@ -506,6 +506,7 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         LOG_INFO(L"User command: reset fatigue score");
         state->reset_request.store(true);
         state->fatigue_score.store(0.0f);
+        state->reminder_active.store(false);
         (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         break;
     case EG_CMD_PAUSE_30:
@@ -673,8 +674,8 @@ void Tray_UpdateStatusText(float score, const wchar_t* posture,
     g_lastMock = mock_mode;
     const int percent = static_cast<int>(score > 0.0f ? score : 0.0f);
     (void)swprintf(g_statusText, 128,
-                   EdgeGlow_Text(L"EdgeGlow | 疲劳度: %d%% | 姿态: %ls | %ls%ls",
-                                 L"EdgeGlow | Fatigue: %d%% | Posture: %ls | %ls%ls"),
+                   EdgeGlow_Text(L"EdgeGlow | 工作负荷: %d | 状态: %ls | %ls%ls",
+                                 L"EdgeGlow | Load: %d | State: %ls | %ls%ls"),
                    percent, posture != nullptr ? posture : EdgeGlow_Text(L"未知", L"Unknown"),
                    RuntimeStatusText(runtime), mock_mode ? L" | MOCK" : L"");
     RefreshTooltip();

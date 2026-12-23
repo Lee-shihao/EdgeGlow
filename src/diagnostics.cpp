@@ -101,10 +101,10 @@ std::wstring BuildDiagnosticsText(SharedState* state)
                 ? EdgeGlow_Text(L"MOCK（模拟关键点，非真实视觉识别）",
                                 L"MOCK (simulated keypoints)")
                 : L"REAL (ONNX Runtime)");
-    AddLine(text, EdgeGlow_Text(L"当前姿态状态: %ls (%d)\n",
-                                L"Current posture: %ls (%d)\n"),
+    AddLine(text, EdgeGlow_Text(L"当前状态: %ls (%d)\n",
+                                L"Current state: %ls (%d)\n"),
             AppStateText(app_state), (int)app_state);
-    AddLine(text, EdgeGlow_Text(L"疲劳度: %.1f%%\n", L"Fatigue: %.1f%%\n"), score);
+    AddLine(text, EdgeGlow_Text(L"工作负荷: %.1f\n", L"Work load: %.1f\n"), score);
     AddLine(text, EdgeGlow_Text(L"当日累计工作: %.1f 分钟  累计休息: %.1f 分钟\n",
                                 L"Today work: %.1f min  Rest: %.1f min\n"),
             state->today_work_sec / 60.0f, state->today_rest_sec / 60.0f);
@@ -140,12 +140,12 @@ std::wstring BuildDiagnosticsText(SharedState* state)
         AddLine(text, EdgeGlow_Text(L"上次采样: 尚无\n", L"Last sample: none\n"));
     }
     AddLine(text, EdgeGlow_Text(
-                L"姿态判定: usable=%ls present=%ls leaning=%ls head_down=%ls stiff=%ls stretching=%ls low_light=%ls\n",
-                L"Pose result: usable=%ls present=%ls leaning=%ls head_down=%ls stiff=%ls stretching=%ls low_light=%ls\n"),
-            BoolText(snapshot.pose_usable), BoolText(snapshot.present),
+                L"姿态判定: usable=%ls presence=%d present=%ls presence_conf=%.2f leaning=%ls head_down=%ls static=%ls low_light=%ls\n",
+                L"Pose result: usable=%ls presence=%d present=%ls presence_conf=%.2f leaning=%ls head_down=%ls static=%ls low_light=%ls\n"),
+            BoolText(snapshot.pose_usable), snapshot.presence_state,
+            BoolText(snapshot.present), snapshot.presence_confidence,
             BoolText(snapshot.leaning), BoolText(snapshot.head_down),
-            BoolText(snapshot.stiff), BoolText(snapshot.stretching),
-            BoolText(snapshot.low_light));
+            BoolText(snapshot.static_posture), BoolText(snapshot.low_light));
     AddLine(text, EdgeGlow_Text(
                 L"几何特征: shoulder_width=%.4f neck_dy=%.4f center=(%.3f, %.3f) avg_conf=%.3f\n\n",
                 L"Geometry: shoulder_width=%.4f neck_dy=%.4f center=(%.3f, %.3f) avg_conf=%.3f\n\n"),

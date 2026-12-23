@@ -27,13 +27,9 @@ TEST_CASE(WorkStats_OnSampleAccumulatesByDt)
     CHECK_TRUE(stats.day_key > 20000000u);
     CHECK_EQ((int)stats.version, (int)EG_WORK_STATS_VERSION);
 
-    bool fired = true;
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_OK, false, 10.0f, &fired);
-    CHECK_FALSE(fired);
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_OK, true, 20.0f, &fired);
-    CHECK_FALSE(fired);
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_UNCERTAIN, false, 30.0f, &fired);
-    CHECK_FALSE(fired);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 10.0f, false);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, true, 20.0f, false);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 30.0f, false);
 
     CHECK_NEAR(stats.work_sec, 16.0f, 1e-5f);
     CHECK_NEAR(stats.poor_posture_sec, 8.0f, 1e-5f);
@@ -42,38 +38,67 @@ TEST_CASE(WorkStats_OnSampleAccumulatesByDt)
     CHECK_NEAR(stats.rest_sec, 0.0f, 1e-5f);
     CHECK_EQ((int)stats.sample_count, 3);
     CHECK_EQ((int)stats.reminder_count, 0);
+    CHECK_NEAR(stats.unknown_sec, 8.0f, 1e-5f);
 
-    // SAMPLE_ABSENT 打断连续在岗，计入休息。
-    WorkStats_OnSample(&stats, 16.0f, SAMPLE_ABSENT, false, 0.0f, &fired);
+    // PRESENCE_ABSENT 打断连续在岗，计入休息。
+    WorkStats_OnSample(&stats, 16.0f, PRESENCE_ABSENT, false, 0.0f, false);
     CHECK_NEAR(stats.rest_sec, 16.0f, 1e-5f);
     CHECK_NEAR(stats.current_streak_sec, 0.0f, 1e-5f);
     CHECK_NEAR(stats.longest_streak_sec, 16.0f, 1e-5f);
+    CHECK_NEAR(stats.unknown_sec, 0.0f, 1e-5f);
+}
+
+TEST_CASE(WorkStats_UnknownNeverCountsAsWorkOrRest)
+{
+    WorkStats stats;
+    WorkStats_Init(&stats);
+
+    // 长时间 UNKNOWN（>5 分钟）不计入工作/休息，并中断连续在岗段。
+    for (int i = 0; i < 4; ++i) {
+        WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 1.0f, false);
+    }
+    const float streakBefore = stats.current_streak_sec;
+    CHECK_NEAR(streakBefore, 32.0f, 1e-5f);
+
+    // 短 UNKNOWN 保留连续工作段，但 UNKNOWN 本身不累计时长。
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 1.0f, false);
+    CHECK_NEAR(stats.current_streak_sec, streakBefore, 1e-5f);
+    CHECK_NEAR(stats.work_sec, streakBefore, 1e-5f);
+    CHECK_NEAR(stats.rest_sec, 0.0f, 1e-5f);
+
+    // 长 UNKNOWN 超过上限：连续工作段中断。
+    for (int i = 0; i < 40; ++i) {
+        WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 1.0f, false);
+    }
+    CHECK_NEAR(stats.current_streak_sec, 0.0f, 1e-5f);
+    CHECK_NEAR(stats.work_sec, streakBefore, 1e-5f);
+    CHECK_NEAR(stats.rest_sec, 0.0f, 1e-5f);
+    CHECK_NEAR(stats.longest_streak_sec, streakBefore, 1e-5f);
 }
 
 TEST_CASE(WorkStats_ReminderRisingEdgeAndReset)
 {
     WorkStats stats;
     WorkStats_Init(&stats);
-    bool fired = false;
 
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_OK, false, 99.0f, &fired);
-    CHECK_FALSE(fired);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 99.0f, false);
     CHECK_EQ((int)stats.reminder_count, 0);
 
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_OK, false, 100.0f, &fired);
-    CHECK_TRUE(fired);
+    // 由 WorkLoadEngine 的提醒上升沿驱动（真正触发一次）。
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 100.0f, true);
     CHECK_EQ((int)stats.reminder_count, 1);
 
     // 持续超过 100 不重复计数。
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_OK, false, 130.0f, &fired);
-    CHECK_FALSE(fired);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 130.0f, false);
+    CHECK_EQ((int)stats.reminder_count, 1);
+
+    // 唤醒/UNKNOWN 不会凭空触发新提醒。
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_UNKNOWN, false, 130.0f, false);
     CHECK_EQ((int)stats.reminder_count, 1);
 
     // 衰减后再次跨过 100 才再计一次。
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_ABSENT, false, 80.0f, &fired);
-    CHECK_FALSE(fired);
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_OK, false, 105.0f, &fired);
-    CHECK_TRUE(fired);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 80.0f, false);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, false, 105.0f, true);
     CHECK_EQ((int)stats.reminder_count, 2);
 
     WorkStats_OnReset(&stats);
@@ -87,7 +112,7 @@ TEST_CASE(WorkStats_RollDayResetsToday)
     WorkStats stats;
     WorkStats_Init(&stats);
     const uint32_t today = stats.day_key;
-    WorkStats_OnSample(&stats, 3600.0f, SAMPLE_OK, false, 50.0f, nullptr);
+    WorkStats_OnSample(&stats, 3600.0f, PRESENCE_PRESENT, false, 50.0f, false);
 
     CHECK_FALSE(WorkStats_RollDay(&stats, today));
     CHECK_NEAR(stats.work_sec, 3600.0f, 1e-4f);
@@ -105,8 +130,8 @@ TEST_CASE(WorkStats_SaveLoadRoundTripAndCorruption)
     ClearStatsFile();
     WorkStats stats;
     WorkStats_Init(&stats);
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_OK, true, 120.0f, nullptr);
-    WorkStats_OnSample(&stats, 8.0f, SAMPLE_ABSENT, false, 60.0f, nullptr);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_PRESENT, true, 120.0f, true);
+    WorkStats_OnSample(&stats, 8.0f, PRESENCE_ABSENT, false, 60.0f, false);
     CHECK_TRUE(WorkStats_Save(&stats));
 
     WorkStats loaded;

@@ -53,11 +53,12 @@ struct Telemetry {
     float center_y = 0.0f;
     float avg_confidence = 0.0f;
     bool present = false;
+    int presence_state = 0;          // PresenceState 枚举值
+    float presence_confidence = 0.0f;
     bool pose_usable = false;
-    bool stretching = false;
     bool leaning = false;
     bool head_down = false;
-    bool stiff = false;
+    bool static_posture = false;
     bool low_light = false;
     bool overlay_visible = false;
     bool overlay_last_ok = false;
@@ -77,7 +78,8 @@ struct Telemetry {
 
 struct SharedState {
     std::atomic<AppState> current_state{AppState::NORMAL_WORK};
-    std::atomic<float>    fatigue_score{0.0f};      // 0.0 ~ 100.0 (超过 100 继续累加用于增强光晕)
+    std::atomic<float>    fatigue_score{0.0f};      // 工作负荷：100 = 提醒阈值，超过后继续累加用于增强光晕
+    std::atomic<bool>     reminder_active{false};  // 工作休息提醒（带迟滞）
     std::atomic<bool>     calibrate_request{false}; // UI 线程置位，Worker 线程执行基准坐姿校准
     std::atomic<bool>     reset_request{false};     // UI 线程置位，手动清零疲劳值
     std::atomic<bool>     test_glow_active{false};  // UI 线程预览 3 秒红光标志

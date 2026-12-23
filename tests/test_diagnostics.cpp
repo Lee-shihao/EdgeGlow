@@ -91,10 +91,11 @@ TEST_CASE(Diagnostics_DetailedContentAndCrlf)
     t.center_y = 0.55f;
     t.avg_confidence = 0.83f;
     t.present = true;
-    t.stretching = false;
+    t.presence_state = 0;
+    t.presence_confidence = 0.91f;
     t.leaning = true;
     t.head_down = false;
-    t.stiff = false;
+    t.static_posture = false;
     t.low_light = false;
     t.overlay_visible = true;
     t.overlay_last_ok = true;
@@ -126,9 +127,9 @@ TEST_CASE(Diagnostics_DetailedContentAndCrlf)
                          ? EdgeGlow_Text(L"推理模式: MOCK", L"Inference mode: MOCK")
                          : EdgeGlow_Text(L"推理模式: REAL", L"Inference mode: REAL"));
     CHECK_WSCONTAINS(text.c_str(),
-                     EdgeGlow_Text(L"当前姿态状态: 不良姿态 (1)",
-                                   L"Current posture: Poor posture (1)"));
-    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"疲劳度: 123.4%", L"Fatigue: 123.4%"));
+                     EdgeGlow_Text(L"当前状态: 不良姿态 (1)",
+                                   L"Current state: Poor posture (1)"));
+    CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"工作负荷: 123.4", L"Work load: 123.4"));
     CHECK_WSCONTAINS(text.c_str(),
                      EdgeGlow_Text(L"校准状态: 校准成功", L"Calibration: Calibration successful"));
     CHECK_WSCONTAINS(text.c_str(), EdgeGlow_Text(L"用户暂停: 否", L"User paused: No"));
@@ -199,10 +200,10 @@ TEST_CASE(Diagnostics_ErrorStatesAndNoSample)
     Telemetry& t = state.telemetry;
     t.camera_status = 3;
     t.present = false;
-    t.stretching = true;
+    t.presence_state = 1;
     t.leaning = false;
     t.head_down = true;
-    t.stiff = true;
+    t.static_posture = true;
     t.low_light = true;
     t.overlay_visible = false;
     t.overlay_last_ok = false;
@@ -221,10 +222,10 @@ TEST_CASE(Diagnostics_ErrorStatesAndNoSample)
                      EdgeGlow_Text(L"运行时状态: 摄像头异常 (2)",
                                    L"Runtime status: Camera error (2)"));
     CHECK_WSCONTAINS(text.c_str(),
-                     EdgeGlow_Text(L"当前姿态状态: 离开恢复 (2)",
-                                   L"Current posture: Away / resting (2)"));
+                     EdgeGlow_Text(L"当前状态: 离开恢复 (2)",
+                                   L"Current state: Away / resting (2)"));
     CHECK_WSCONTAINS(text.c_str(),
-                     EdgeGlow_Text(L"疲劳度: -5.0%", L"Fatigue: -5.0%"));
+                     EdgeGlow_Text(L"工作负荷: -5.0", L"Work load: -5.0"));
     CHECK_WSCONTAINS(text.c_str(),
                      EdgeGlow_Text(L"校准状态: 校准失败：配置写入失败",
                                    L"Calibration: Calibration failed: config write error"));
@@ -336,8 +337,8 @@ TEST_CASE(Diagnostics_AllStatusMappings)
         const std::wstring text = BuildDiagnosticsText(&state);
         wchar_t needle[128];
         swprintf(needle, 128,
-                 EdgeGlow_Text(L"当前姿态状态: %ls (%d)",
-                               L"Current posture: %ls (%d)"),
+                 EdgeGlow_Text(L"当前状态: %ls (%d)",
+                               L"Current state: %ls (%d)"),
                  AppStateText(appState), (int)appState);
         CHECK_WSCONTAINS(text.c_str(), needle);
     }
