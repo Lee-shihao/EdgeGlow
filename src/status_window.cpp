@@ -533,7 +533,9 @@ void Render(Graphics& g, int width, int height)
                     ? nowTick - snapshot.last_sample_tick_ms
                     : 0ULL;
             const long long elapsedSec = static_cast<long long>(elapsedMs / 1000ULL);
-            const int interval = Config_Get()->sample_interval_sec;
+            const int interval = snapshot.sample_interval_sec > 0
+                                     ? snapshot.sample_interval_sec
+                                     : Config_Get()->sample_interval_sec;
             remainingSeconds = interval > elapsedSec
                                    ? static_cast<long long>(interval) - elapsedSec
                                    : 0;

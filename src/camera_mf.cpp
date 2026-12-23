@@ -87,10 +87,13 @@ void Camera_ShutdownSubsystem() {
     LOG_INFO(L"Camera subsystem shutdown");
 }
 
-CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
-                                     CaptureTransform* out_transform) {
-    if (!out_rgb192) return CaptureStatus::CAPTURE_FAILED;
+namespace {
 
+// 一次设备会话抓拍 frame_count 帧（1 或 2）：
+// 打开设备 -> 预热至 AE/AWB 收敛 -> 第 1 帧 -> 保持会话 hold_ms -> 第 2 帧 -> 关闭。
+CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hold_ms,
+                             CaptureTransform* out_transform)
+{
     const auto start_time = std::chrono::steady_clock::now();
 
     IMFAttributes* pConfig = nullptr;
@@ -265,7 +268,8 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
         }
     }
 
-    // 4. 预热：读帧直到 AE/AWB 稳定（连续 2 帧几乎不变），再取这一帧。
+    // 4. 预热 + 输出各帧（全部在同一个设备会话内完成）
+    //    预热：读帧直到 AE/AWB 稳定（连续 2 帧几乎不变），再取这一帧。
     //    计时从「首帧到达」起算：打开流与首帧延时（实测约 560ms）不应
     //    占用 AE 收敛预算。上限 kMaxMs 有界退出，不卡死。
     //    过曝帧（luma >= 235）不视为收敛，继续等 AE 回落；
@@ -281,6 +285,7 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
     bool converged = false;
     CameraWarmup::FrameSignature prevSig = {};
     uint32_t warmupElapsed = 0;
+    LONGLONG lastSampleTs = 0;             // 最近一次读取到的样本时间戳（100ns）
     SecureFrameBuffer frameBuffer;
     std::vector<uint8_t>& topDownRgb = frameBuffer.data;
 
@@ -351,6 +356,7 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
             result = CaptureStatus::CAPTURE_FAILED;
             goto cleanup;
         }
+        lastSampleTs = llTimeStamp;
         if (!firstFrameSeen) {
             firstFrameSeen = true;
             warmupStart = GetTickCount64();   // AE 收敛计时从首帧到达开始
@@ -384,14 +390,6 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
         content_x = (192 - content_w) / 2;
         content_y = (192 - content_h) / 2;
 
-        memset(out_rgb192, 0, 192 * 192 * 3);
-        uint8_t* dst = out_rgb192 + static_cast<size_t>(content_y) * 192 * 3 +
-                       static_cast<size_t>(content_x) * 3;
-        const int resized = stbir_resize_uint8_area(
-            topDownRgb.data(), (int)width, (int)height, 0,
-            dst, content_w, content_h, 192 * 3,
-            STBIR_RGB);
-
         if (out_transform) {
             out_transform->src_width = (int)width;
             out_transform->src_height = (int)height;
@@ -401,8 +399,22 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
             out_transform->content_height = content_h;
         }
 
-        // 仅在有效图像区域内计算平均亮度，避免黑边拉低亮度
-        if (out_avg_luma) {
+        // 把当前 topDownRgb 转成 192x192 写入 frames[index]。
+        const auto write_frame = [&](int index) -> bool {
+            uint8_t* base = frames[index].rgb192;
+            if (base == nullptr) {
+                return false;
+            }
+            memset(base, 0, 192 * 192 * 3);
+            uint8_t* dst = base + static_cast<size_t>(content_y) * 192 * 3 +
+                           static_cast<size_t>(content_x) * 3;
+            const int resized = stbir_resize_uint8_area(
+                topDownRgb.data(), (int)width, (int)height, 0,
+                dst, content_w, content_h, 192 * 3,
+                STBIR_RGB);
+            if (resized == 0) {
+                return false;
+            }
             double lumaSum = 0.0;
             const size_t pixelCount = static_cast<size_t>(content_w) * static_cast<size_t>(content_h);
             for (int y = 0; y < content_h; ++y) {
@@ -412,20 +424,110 @@ CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
                     lumaSum += 0.299 * row[idx] + 0.587 * row[idx + 1] + 0.114 * row[idx + 2];
                 }
             }
-            *out_avg_luma = pixelCount > 0
-                                ? (float)(lumaSum / static_cast<double>(pixelCount))
-                                : 0.0f;
-        }
+            frames[index].avg_luma = pixelCount > 0
+                                         ? (float)(lumaSum / static_cast<double>(pixelCount))
+                                         : 0.0f;
+            frames[index].tick_ms = GetTickCount64();
+            return true;
+        };
 
-        if (resized == 0) {
+        if (!write_frame(0)) {
             last_hr = E_FAIL;
             result = CaptureStatus::CAPTURE_FAILED;
-        } else {
-            LOG_DEBUG(L"Camera warmup: frames=%d converged=%d ms=%u luma=%.1f",
-                      frameIdx, converged ? 1 : 0, warmupElapsed,
-                      out_avg_luma != NULL ? *out_avg_luma : -1.0f);
-            result = CaptureStatus::SUCCESS;
+            goto cleanup;
         }
+        LOG_DEBUG(L"Camera warmup: frames=%d converged=%d ms=%u luma=%.1f",
+                  frameIdx, converged ? 1 : 0, warmupElapsed, frames[0].avg_luma);
+
+        // 6. 同一会话内保持 hold_ms 后再抓第 2 帧（不重新打开设备）。
+        //    用于“连续两帧确认”：两帧时间间隔为 hold_ms。
+        if (frame_count >= 2) {
+            stage = L"second frame";
+            const ULONGLONG holdStart = GetTickCount64();
+            if (hold_ms > 0) {
+                Sleep(hold_ms);
+            }
+            const LONGLONG targetTs = (lastSampleTs > 0)
+                ? lastSampleTs + static_cast<LONGLONG>(hold_ms) * 10000LL
+                : 0;
+            const ULONGLONG deadline = holdStart + hold_ms + 2000ULL;
+            bool secondReady = false;
+            for (int tries = 0; tries < 240; ++tries) {
+                SafeRelease(&pSample);
+                SafeRelease(&pBuffer);
+                DWORD streamIndex = 0, flags = 0;
+                LONGLONG llTimeStamp = 0;
+                hr = pReader->ReadSample(
+                    (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+                    0, &streamIndex, &flags, &llTimeStamp, &pSample);
+                if (FAILED(hr)) {
+                    last_hr = hr;
+                    result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED)
+                                 ? CaptureStatus::DEVICE_BUSY : CaptureStatus::CAPTURE_FAILED;
+                    goto cleanup;
+                }
+                if (flags & MF_SOURCE_READERF_ERROR) {
+                    last_hr = E_FAIL;
+                    result = CaptureStatus::CAPTURE_FAILED;
+                    goto cleanup;
+                }
+                if (!pSample) {
+                    if (GetTickCount64() > deadline) {
+                        break;
+                    }
+                    Sleep(10);
+                    continue;
+                }
+                if (targetTs > 0) {
+                    LONGLONG sampleTs = 0;
+                    (void)pSample->GetSampleTime(&sampleTs);
+                    // 丢弃保持期间缓存的旧帧，直到样本时间达到目标（含容差）。
+                    const LONGLONG tolerance = static_cast<LONGLONG>(200) * 10000LL;
+                    if (sampleTs < targetTs - tolerance && GetTickCount64() <= deadline) {
+                        continue;
+                    }
+                }
+                hr = pSample->ConvertToContiguousBuffer(&pBuffer);
+                if (FAILED(hr) || !pBuffer) {
+                    last_hr = FAILED(hr) ? hr : E_FAIL;
+                    result = CaptureStatus::CAPTURE_FAILED;
+                    goto cleanup;
+                }
+                BYTE* pSecondRaw = nullptr;
+                DWORD maxLen = 0, curLen = 0;
+                hr = pBuffer->Lock(&pSecondRaw, &maxLen, &curLen);
+                if (FAILED(hr) || !pSecondRaw) {
+                    last_hr = FAILED(hr) ? hr : E_FAIL;
+                    result = CaptureStatus::CAPTURE_FAILED;
+                    goto cleanup;
+                }
+                const bool converted = ConvertVideoFrameToRgb24(
+                    pSecondRaw, width, height, static_cast<int32_t>(defaultStride), format, topDownRgb);
+                (void)pBuffer->Unlock();
+                SafeRelease(&pBuffer);
+                SafeRelease(&pSample);
+                if (!converted) {
+                    last_hr = E_FAIL;
+                    result = CaptureStatus::CAPTURE_FAILED;
+                    goto cleanup;
+                }
+                secondReady = true;
+                break;
+            }
+            if (!secondReady) {
+                last_hr = HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+                result = CaptureStatus::CAPTURE_FAILED;
+                goto cleanup;
+            }
+            if (!write_frame(1)) {
+                last_hr = E_FAIL;
+                result = CaptureStatus::CAPTURE_FAILED;
+                goto cleanup;
+            }
+            LOG_DEBUG(L"Camera pair: hold=%ums luma1=%.1f luma2=%.1f",
+                      hold_ms, frames[0].avg_luma, frames[1].avg_luma);
+        }
+        result = CaptureStatus::SUCCESS;
     }
     } // end warmup/resize scope
 
@@ -450,8 +552,9 @@ cleanup:
     const long long elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - start_time).count();
     if (result == CaptureStatus::SUCCESS) {
-        LOG_DEBUG(L"Camera capture ok in %lld ms (src=%ux%u format=%d content=%dx%d+%d+%d)",
-                  elapsedMs, width, height, static_cast<int>(format), content_w, content_h, content_x, content_y);
+        LOG_DEBUG(L"Camera capture ok in %lld ms (src=%ux%u format=%d content=%dx%d+%d+%d frames=%d)",
+                  elapsedMs, width, height, static_cast<int>(format),
+                  content_w, content_h, content_x, content_y, frame_count);
     } else if (result == CaptureStatus::DEVICE_BUSY) {
         LOG_WARN(L"Camera capture busy at %ls in %lld ms (hr=0x%08lX)",
                  stage, elapsedMs, (unsigned long)last_hr);
@@ -462,4 +565,35 @@ cleanup:
                  stage, elapsedMs, (unsigned long)last_hr);
     }
     return result;
+}
+
+} // namespace
+
+CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
+                                     CaptureTransform* out_transform) {
+    if (!out_rgb192) return CaptureStatus::CAPTURE_FAILED;
+    CaptureFrame frame;
+    frame.rgb192 = out_rgb192;
+    frame.avg_luma = 0.0f;
+    frame.tick_ms = 0;
+    const CaptureStatus status = CaptureSession(&frame, 1, 0, out_transform);
+    if (out_avg_luma != nullptr) {
+        *out_avg_luma = frame.avg_luma;
+    }
+    return status;
+}
+
+CaptureStatus Camera_CapturePair192(CaptureFrame* first, CaptureFrame* second,
+                                    CaptureTransform* out_transform, unsigned hold_ms) {
+    if (first == nullptr || second == nullptr ||
+        first->rgb192 == nullptr || second->rgb192 == nullptr) {
+        return CaptureStatus::CAPTURE_FAILED;
+    }
+    CaptureFrame frames[2] = {*first, *second};
+    const CaptureStatus status = CaptureSession(frames, 2, hold_ms, out_transform);
+    first->avg_luma = frames[0].avg_luma;
+    first->tick_ms = frames[0].tick_ms;
+    second->avg_luma = frames[1].avg_luma;
+    second->tick_ms = frames[1].tick_ms;
+    return status;
 }

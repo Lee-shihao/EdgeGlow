@@ -24,7 +24,7 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     Config_Init();
     const EdgeGlowConfig* cfg = Config_Get();
     REQUIRE(cfg != nullptr);
-    CHECK_EQ(cfg->sample_interval_sec, 8);
+    CHECK_EQ(cfg->sample_interval_sec, 5);
     CHECK_EQ(cfg->log_level, 2);
     CHECK_EQ(cfg->glow_color_rgb, 15412525);
     CHECK_EQ(cfg->min_width_px, 20);
@@ -38,7 +38,7 @@ TEST_CASE(Config_DefaultsAndWriteAll)
 
     CHECK_TRUE(Config_WriteAll());
     const std::string bytes = ReadFileBytes(ExeIniPath());
-    CHECK_SCONTAINS(bytes, "SampleIntervalSec=8");
+    CHECK_SCONTAINS(bytes, "SampleIntervalSec=5");
     CHECK_SCONTAINS(bytes, "LogLevel=2");
     CHECK_SCONTAINS(bytes, "GlowColorRGB=15412525");
     CHECK_SCONTAINS(bytes, "MinWidthPx=20");

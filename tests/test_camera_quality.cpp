@@ -1,6 +1,7 @@
 #include "test_framework.h"
 
 #include "camera_warmup.h"
+#include "sample_policy.h"
 #include "test_helpers.h"
 
 #define STB_IMAGE_RESIZE_IMPLEMENTATION
@@ -162,4 +163,24 @@ TEST_CASE(CameraWarmup_OverexposedTransientNotConverged)
     const auto boundary = UniformSignature(32, 32, 235, 235, 235);
     CHECK_FALSE(CameraWarmup::ShouldConverge(
         true, boundary, boundary, 5, CameraWarmup::kStableStreakRequired));
+}
+
+TEST_CASE(SamplePolicy_AdaptiveIntervals)
+{
+    // 在岗且近期有输入：使用基础周期（默认 5s）。
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_PRESENT, 0), 5);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_PRESENT, 299999), 5);
+
+    // 已确认离位：降频到 30s（用户配置更大时保留更大值）。
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_ABSENT, 0), 30);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(60, PRESENCE_ABSENT, 0), 60);
+
+    // 在位但连续 5 分钟无键鼠输入：降频到 15s。
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_PRESENT, 300000), 15);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_PRESENT, 600000), 15);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(20, PRESENCE_PRESENT, 600000), 20);
+
+    // 基础周期非法时回退默认值。
+    CHECK_EQ(SamplePolicy_NextIntervalSec(0, PRESENCE_PRESENT, 0), 5);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(-3, PRESENCE_ABSENT, 0), 30);
 }

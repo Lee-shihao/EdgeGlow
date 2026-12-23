@@ -80,8 +80,11 @@ std::wstring BuildDiagnosticsText(SharedState* state)
         if (now_tick >= snapshot.last_sample_tick_ms) {
             elapsed_seconds = (now_tick - snapshot.last_sample_tick_ms) / 1000ULL;
         }
-        if (config->sample_interval_sec > (int)elapsed_seconds) {
-            remaining_seconds = (long long)config->sample_interval_sec -
+        const int interval = snapshot.sample_interval_sec > 0
+                                 ? snapshot.sample_interval_sec
+                                 : config->sample_interval_sec;
+        if (interval > (int)elapsed_seconds) {
+            remaining_seconds = (long long)interval -
                                 (long long)elapsed_seconds;
         }
     }

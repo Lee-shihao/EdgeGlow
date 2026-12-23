@@ -67,6 +67,7 @@ struct Telemetry {
     unsigned long last_error_code = 0;
     wchar_t last_error[160] = {};
     unsigned long long last_sample_tick_ms = 0;
+    int sample_interval_sec = 0;      // 当前生效的采样周期（含自适应降频）；0=未设置
     DebugKeypoint keypoints[7] = {};
 
     // 调试预览：192x192 letterbox 帧与推理输出的 17 个原始关键点。

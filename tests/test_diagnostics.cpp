@@ -261,8 +261,18 @@ TEST_CASE(Diagnostics_ErrorStatesAndNoSample)
     ReleaseSRWLockExclusive(&state.telemetry_lock);
     const std::wstring futureText = BuildDiagnosticsText(&state);
     CHECK_WSCONTAINS(futureText.c_str(),
-                     EdgeGlow_Text(L"上次采样距今: 0 秒，下次采样约 8 秒后",
-                                   L"Last sample: 0 sec ago, next in about 8 sec"));
+                     EdgeGlow_Text(L"上次采样距今: 0 秒，下次采样约 5 秒后",
+                                   L"Last sample: 0 sec ago, next in about 5 sec"));
+
+    // 自适应采样周期：telemetry 中的当前周期优先于配置默认值。
+    AcquireSRWLockExclusive(&state.telemetry_lock);
+    state.telemetry.last_sample_tick_ms = GetTickCount64();
+    state.telemetry.sample_interval_sec = 30;
+    ReleaseSRWLockExclusive(&state.telemetry_lock);
+    const std::wstring adaptiveText = BuildDiagnosticsText(&state);
+    CHECK_WSCONTAINS(adaptiveText.c_str(),
+                     EdgeGlow_Text(L"上次采样距今: 0 秒，下次采样约 30 秒后",
+                                   L"Last sample: 0 sec ago, next in about 30 sec"));
 
     // Error code 0 with a non-empty message covers the second OR condition.
     AcquireSRWLockExclusive(&state.telemetry_lock);

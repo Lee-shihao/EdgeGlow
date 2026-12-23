@@ -9,7 +9,7 @@ extern "C" {
 #endif
 
 typedef struct EdgeGlowConfig {
-    int   sample_interval_sec;  // 摄像头间歇采样周期，默认 8
+    int   sample_interval_sec;  // 摄像头间歇采样周期，默认 5
     int   log_level;            // 0 TRACE ~ 4 ERROR，默认 2 INFO
 
     int   glow_color_rgb;       // 0x00RRGGBB，默认 0x00EB2D2D

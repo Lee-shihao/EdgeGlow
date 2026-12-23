@@ -5,6 +5,7 @@
 #include "logger/logger.h"
 #include "localization.h"
 #include "resource.h"
+#include "sample_policy.h"
 
 #include <objbase.h>
 #include <gdiplus.h>
@@ -296,7 +297,11 @@ void RenderPreviewContent(Graphics& g, const Telemetry& snapshot)
 
     if (!snapshot.preview_valid) {
         wchar_t subText[96] = {};
-        const int interval = Config_Get() != nullptr ? Config_Get()->sample_interval_sec : 8;
+        const int interval = snapshot.sample_interval_sec > 0
+                                 ? snapshot.sample_interval_sec
+                                 : (Config_Get() != nullptr
+                                        ? Config_Get()->sample_interval_sec
+                                        : EG_SAMPLE_DEFAULT_INTERVAL_SEC);
         (void)swprintf(subText, 96,
                        EdgeGlow_Text(L"摄像头每 %d 秒采样一次，请保持正面光照",
                                      L"Camera captures every %d seconds; keep a front-facing light"),

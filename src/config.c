@@ -133,7 +133,7 @@ void Config_Init(void)
     }
 
     s_config.sample_interval_sec = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"SampleIntervalSec", 8, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"SampleIntervalSec", 5, s_ini_path),
         1, 300);
     s_config.log_level = clamp_int(
         GetPrivateProfileIntW(EG_SECTION_GENERAL, L"LogLevel", 2, s_ini_path),
