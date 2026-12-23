@@ -79,7 +79,7 @@ jobs:
       - name: Run tests
         shell: msys2 {0}
         working-directory: edgeglow
-        run: ctest --test-dir build-release --output-on-failure
+        run: ctest --test-dir build-release --output-on-failure --verbose
 
       - name: Package setup and portable executables
         shell: msys2 {0}
