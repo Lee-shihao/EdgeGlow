@@ -27,16 +27,31 @@ static bool in_frame(const float kp[EG_KEYPOINT_COUNT][3], int index)
            kp[index][0] >= 0.0f && kp[index][0] <= 1.0f;
 }
 
-// 人体几何合理性：关键点置信度高只是必要条件，仍需排除“幻觉关键点”。
-// 实测空椅上的误判样本肩宽塌缩到 0.005~0.008（五个关键点几乎重同一点），
-// 而真实坐姿人体肩宽 0.167~0.397。这里用两项几何特征判别：
-//   1. 双肩间距（肩宽）在合理区间内；
-//   2. 头/肩五点的空间离散度（到质心的平均距离）足够大。
-// 只使用头部与肩部共 5 点，不使用手腕（手腕位置不稳定、可能因抬手而塌缩）。
-static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3],
-                                   bool shoulder_present)
+// 关键点可见置信度：画面外的点视作无证据（0）。
+static float visible_conf(const float kp[EG_KEYPOINT_COUNT][3], int index)
 {
-    // 只用存在的证据点计算几何，避免缺失（低置信）的点把质心拉偏。
+    if (!in_frame(kp, index)) {
+        return 0.0f;
+    }
+    return clamp01(kp[index][2]);
+}
+
+static float max3(float a, float b, float c)
+{
+    float m = a > b ? a : b;
+    return m > c ? m : c;
+}
+
+// 人体几何合理性：关键点置信度高只是必要条件，仍需排除“幻觉关键点”。
+// 实测空椅/遮挡样本：头肩 5 点中超过 0.35 的点数 ≤ 1，或塌缩成一点（肩宽 ~0.006）；
+// 真实坐姿人体：5 点全部 > 0.35、肩宽 0.167~0.397、离散度 ~0.18~0.21。
+// 这里用三项几何特征判别：
+//   1. 头/肩 5 点中至少 2 点置信度超过 EG_PRESENCE_CONF；
+//   2. 双肩均有效时，肩宽在合理区间内；
+//   3. 有效证据点的空间离散度（到质心的平均距离）足够大。
+// 只使用头部与肩部共 5 点，不使用手腕（手腕位置不稳定、可能因抬手而塌缩）。
+static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3])
+{
     float sum_y = 0.0f, sum_x = 0.0f;
     float pts_y[5], pts_x[5];
     int count = 0;
@@ -44,10 +59,8 @@ static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3],
                             EG_KP_LEFT_SHOULDER, EG_KP_RIGHT_SHOULDER};
     for (int i = 0; i < 5; ++i) {
         const int idx = indices[i];
-        if (clamp01(kp[idx][2]) <= EG_PRESENCE_CONF) {
-            continue;
-        }
-        if (!in_frame(kp, idx)) {
+        const float conf = visible_conf(kp, idx);
+        if (conf <= EG_PRESENCE_CONF) {
             continue;
         }
         pts_y[count] = kp[idx][0];
@@ -60,11 +73,10 @@ static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3],
         return false;
     }
 
-    // 双肩均存在时校验肩宽（最强判别特征）。
-    if (shoulder_present &&
-        clamp01(kp[EG_KP_LEFT_SHOULDER][2]) > EG_PRESENCE_CONF &&
-        clamp01(kp[EG_KP_RIGHT_SHOULDER][2]) > EG_PRESENCE_CONF &&
-        in_frame(kp, EG_KP_LEFT_SHOULDER) && in_frame(kp, EG_KP_RIGHT_SHOULDER)) {
+    // 双肩均有效时校验肩宽（最强判别特征：空椅幻觉关键点会塌缩到同一点）。
+    const float left_shoulder = visible_conf(kp, EG_KP_LEFT_SHOULDER);
+    const float right_shoulder = visible_conf(kp, EG_KP_RIGHT_SHOULDER);
+    if (left_shoulder > EG_PRESENCE_CONF && right_shoulder > EG_PRESENCE_CONF) {
         const float shoulder_width =
             dist2d(kp[EG_KP_LEFT_SHOULDER][0], kp[EG_KP_LEFT_SHOULDER][1],
                    kp[EG_KP_RIGHT_SHOULDER][0], kp[EG_KP_RIGHT_SHOULDER][1]);
@@ -74,8 +86,7 @@ static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3],
         }
     }
 
-    // 离散度：五点（实际存在的点）到质心的平均距离。
-    // 只有头部证据（肩部全低）时头部的 3 点也能形成离散度；只有肩部证据时同理。
+    // 离散度：有效证据点到质心的平均距离。
     const float cy = sum_y / (float)count;
     const float cx = sum_x / (float)count;
     float spread_sum = 0.0f;
@@ -88,59 +99,46 @@ static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3],
 
 PresenceResult Presence_Evaluate(const float kp[EG_KEYPOINT_COUNT][3])
 {
-    PresenceResult result = {PRESENCE_ABSENT, 0.0f};
+    PresenceResult result = {PRESENCE_EVIDENCE_ABSENT, 0.0f, false};
     if (kp == NULL) {
         return result;
     }
 
-    const float nose = clamp01(kp[EG_KP_NOSE][2]);
-    const float left_ear = clamp01(kp[EG_KP_LEFT_EAR][2]);
-    const float right_ear = clamp01(kp[EG_KP_RIGHT_EAR][2]);
-    const float left_shoulder = clamp01(kp[EG_KP_LEFT_SHOULDER][2]);
-    const float right_shoulder = clamp01(kp[EG_KP_RIGHT_SHOULDER][2]);
+    const float nose = visible_conf(kp, EG_KP_NOSE);
+    const float left_ear = visible_conf(kp, EG_KP_LEFT_EAR);
+    const float right_ear = visible_conf(kp, EG_KP_RIGHT_EAR);
+    const float left_shoulder = visible_conf(kp, EG_KP_LEFT_SHOULDER);
+    const float right_shoulder = visible_conf(kp, EG_KP_RIGHT_SHOULDER);
 
-    // 人体存在证据 = 头部（鼻尖/双耳）或肩部（双肩）任一关键点超过存在阈值。
-    // 头部与肩部分开累计、不要求同时成立：单侧肩部遮挡、低头或转头时仍保留
-    // 另一类证据；手腕置信度不参与是否在位的判断。
-    float head_strength = 0.0f;
-    if (in_frame(kp, EG_KP_NOSE) && nose > EG_PRESENCE_CONF) {
-        head_strength = nose - EG_PRESENCE_CONF;
-    }
-    const float ears[2] = {left_ear, right_ear};
-    for (int i = 0; i < 2; ++i) {
-        if (in_frame(kp, i == 0 ? EG_KP_LEFT_EAR : EG_KP_RIGHT_EAR) &&
-            ears[i] > EG_PRESENCE_CONF) {
-            const float strength = ears[i] - EG_PRESENCE_CONF;
-            if (strength > head_strength) {
-                head_strength = strength;
-            }
-        }
-    }
+    // 1. 头肩联合评分（不使用手腕，不使用 7 点平均）：
+    //    H = max(鼻尖, 左耳, 右耳)
+    //    S = 0.6*max(左肩,右肩) + 0.4*min(左肩,右肩)
+    //    P = 0.45*H + 0.55*S
+    const float head_score = max3(nose, left_ear, right_ear);
+    const float shoulder_max =
+        left_shoulder > right_shoulder ? left_shoulder : right_shoulder;
+    const float shoulder_min =
+        left_shoulder < right_shoulder ? left_shoulder : right_shoulder;
+    const float shoulder_score = 0.6f * shoulder_max + 0.4f * shoulder_min;
+    const float score = 0.45f * head_score + 0.55f * shoulder_score;
+    result.confidence = clamp01(score);
 
-    float shoulder_strength = 0.0f;
-    const float shoulders[2] = {left_shoulder, right_shoulder};
-    for (int i = 0; i < 2; ++i) {
-        if (in_frame(kp, i == 0 ? EG_KP_LEFT_SHOULDER : EG_KP_RIGHT_SHOULDER) &&
-            shoulders[i] > EG_PRESENCE_CONF) {
-            const float strength = shoulders[i] - EG_PRESENCE_CONF;
-            if (strength > shoulder_strength) {
-                shoulder_strength = strength;
-            }
-        }
-    }
-
-    // 关键点置信度达标只是必要条件：还需关键点构成合理人体几何，
-    // 否则（空椅/背景上的塌缩“幻觉关键点”）不构成人体存在证据。
-    if ((head_strength > 0.0f || shoulder_strength > 0.0f) &&
-        has_plausible_geometry(kp, shoulder_strength > 0.0f)) {
-        const float evidence = 0.5f * head_strength + 0.5f * shoulder_strength;
-        result.state = PRESENCE_PRESENT;
-        result.confidence = clamp01(0.5f + 0.5f * evidence);
+    // 2. 关键点空间位置合理性（排除背景误识别）。
+    //    不合理时这些关键点不构成可信的人体证据：按“无人在位证据”处理。
+    if (!has_plausible_geometry(kp)) {
+        result.evidence = PRESENCE_EVIDENCE_ABSENT;
+        result.geometry_ok = false;
         return result;
     }
+    result.geometry_ok = true;
 
-    // 其余情况一律为不在：没有可信的人体存在证据。
-    result.state = PRESENCE_ABSENT;
-    result.confidence = 0.0f;
+    // 3. 双阈值判定证据等级（中间区间留给状态机保持原状态）。
+    if (score >= EG_PRESENCE_PRESENT_THRESHOLD) {
+        result.evidence = PRESENCE_EVIDENCE_PRESENT;
+    } else if (score <= EG_PRESENCE_ABSENT_THRESHOLD) {
+        result.evidence = PRESENCE_EVIDENCE_ABSENT;
+    } else {
+        result.evidence = PRESENCE_EVIDENCE_NONE;
+    }
     return result;
 }

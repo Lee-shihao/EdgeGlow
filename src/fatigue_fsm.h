@@ -43,11 +43,11 @@ typedef struct FatigueFSM {
     WorkLoad load;
 
     // 独立跟踪的确认计数与离席恢复时长（不复用同一个变量表达多种语义）
-    int   away_sample_count;     // 连续 ABSENT 样本计数
-    int   present_sample_count;  // 连续 PRESENT 样本计数
+    int   away_sample_count;     // 连续“不在位证据”计数
+    int   present_sample_count;  // 连续“在位证据”计数
     float away_elapsed_sec;      // 本次离席累计恢复时长（确认返回后才清零）
 
-    PresenceState presence;
+    PresenceState presence;      // 已确认的在位状态（连续 2 次证据后才切换）
     FsmState last_state;
     PostureFlags last_flags;
     bool  recovering;             // 已进入过离席恢复且尚未确认返回
@@ -59,14 +59,20 @@ void FatigueFSM_SetScore(FatigueFSM* fsm, float score);
 float FatigueFSM_GetScore(const FatigueFSM* fsm);
 const WorkLoad* FatigueFSM_GetLoad(const FatigueFSM* fsm);
 
-// 采样分级（兼容旧接口）：姿态可用视为 PRESENT，否则 ABSENT。
+// 采样分级（兼容旧接口）：姿态可用视为在位证据，否则不在位证据。
 PresenceResult FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma);
 
-// 以在位状态驱动工作负荷：PRESENT 增长、ABSENT 恢复。
+// 以单次采样证据驱动状态机与工作负荷：
+//   PRESENT 证据：连续 2 次确认后切换为在位（工作负荷增长）
+//   ABSENT 证据：连续 2 次确认后切换为离席（工作负荷恢复）
+//   NONE 证据：中间区间，清零切换计数并保持原状态
 // 姿态结果仅决定 FSM_NORMAL_WORK / FSM_SLOUCHING 与姿态附加负荷，不影响基础计时。
 // dt 为采样周期（秒）。返回 false 表示入参非法。
-bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
+bool FatigueFSM_Update(FatigueFSM* fsm, PresenceEvidence evidence,
                        const PostureFlags* posture, float dt, FsmState* out_state);
+
+// 已确认的在位状态（连续确认后才会变化）。
+PresenceState FatigueFSM_GetPresence(const FatigueFSM* fsm);
 
 #ifdef __cplusplus
 }

@@ -159,6 +159,15 @@ const wchar_t* PresenceText(PresenceState state)
     return state == PRESENCE_PRESENT ? L"PRESENT" : L"ABSENT";
 }
 
+const wchar_t* EvidenceText(PresenceEvidence evidence)
+{
+    switch (evidence) {
+    case PRESENCE_EVIDENCE_PRESENT: return L"EV_PRESENT";
+    case PRESENCE_EVIDENCE_ABSENT:  return L"EV_ABSENT";
+    default:                        return L"EV_NONE";
+    }
+}
+
 unsigned __stdcall WorkerThread(void* parameter)
 {
     SharedState* state = static_cast<SharedState*>(parameter);
@@ -458,12 +467,12 @@ unsigned __stdcall WorkerThread(void* parameter)
                              calibration.frames);
                     CalibrationAccumulator_Reset(&calibration);
                 }
-            } else if (presence.state == PRESENCE_PRESENT) {
+            } else if (presence.evidence == PRESENCE_EVIDENCE_PRESENT) {
                 // 人在位但姿态暂不可用：保留已收集的稳定样本，等待下一帧。
             } else {
                 state->calib_status.store(3);
-                LOG_WARN(L"Calibration failed: no present person (presence=%d luma=%.1f)",
-                         (int)presence.state, averageLuma);
+                LOG_WARN(L"Calibration failed: no present person (evidence=%d luma=%.1f)",
+                         (int)presence.evidence, averageLuma);
                 CalibrationAccumulator_Reset(&calibration);
             }
         }
@@ -478,9 +487,10 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
 
         FsmState fsmState = FSM_NORMAL_WORK;
-        (void)FatigueFSM_Update(&fsm, presence.state,
+        (void)FatigueFSM_Update(&fsm, presence.evidence,
                                 postureAvailable ? &postureFlags : nullptr, dt, &fsmState);
-        if (presence.state == PRESENCE_PRESENT && postureAvailable) {
+        const PresenceState confirmedPresence = FatigueFSM_GetPresence(&fsm);
+        if (confirmedPresence == PRESENCE_PRESENT && postureAvailable) {
             postureAnalyzer.last_flags = postureFlags;
         }
         state->current_state.store(static_cast<AppState>(fsmState));
@@ -490,7 +500,7 @@ unsigned __stdcall WorkerThread(void* parameter)
         state->reminder_active.store(fsm.load.reminder_active);
         const bool reminderFired = fsm.load.reminder_fired;
         const bool poorPosture = postureAvailable && Posture_IsAnyFlag(&postureFlags);
-        WorkStats_OnSample(&stats, dt, presence.state, poorPosture, score, reminderFired);
+        WorkStats_OnSample(&stats, dt, confirmedPresence, poorPosture, score, reminderFired);
         if (reminderFired) {
             LOG_INFO(L"Reminder triggered (count today=%u)", stats.reminder_count);
         }
@@ -509,8 +519,8 @@ unsigned __stdcall WorkerThread(void* parameter)
             t.center_x = pose.center_x;
             t.center_y = pose.center_y;
             t.avg_confidence = pose.avg_confidence;
-            t.present = presence.state == PRESENCE_PRESENT;
-            t.presence_state = static_cast<int>(presence.state);
+            t.present = confirmedPresence == PRESENCE_PRESENT;
+            t.presence_state = static_cast<int>(confirmedPresence);
             t.presence_confidence = presence.confidence;
             t.pose_usable = poseUsable;
             t.leaning = postureFlags.leaning;
@@ -534,16 +544,19 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
 
         LOG_INFO(L"采样完成：感知 %ls，状态 %ls，工作负荷 %.1f，置信度 %.2f，采集 %.1f ms，推理 %.1f ms",
-                 PresenceText(presence.state), AppStateText(currentAppState), score,
+                 PresenceText(confirmedPresence), AppStateText(currentAppState), score,
                  pose.avg_confidence, captureMs, inferenceMs);
 
-        LOG_DEBUG(L"Sample: state=%d presence=%ls load=%.1f luma=%.1f conf=%.2f usable=%d W=%.3f D=%.3f "
+        LOG_DEBUG(L"Sample: state=%d presence=%ls evidence=%ls P=%.3f geom=%d load=%.1f luma=%.1f "
+                  L"conf=%.2f usable=%d W=%.3f D=%.3f "
                   L"flags(L=%d H=%d S=%d) capMs=%.1f infMs=%.1f dump=%ls "
                   L"kp(nose=%.2f Lear=%.2f Rear=%.2f Lsh=%.2f Rsh=%.2f Lwr=%.2f Rwr=%.2f) "
                   L"kpxy(nose=%.3f/%.3f Lear=%.3f/%.3f Rear=%.3f/%.3f "
                   L"Lsh=%.3f/%.3f Rsh=%.3f/%.3f)",
 
-                  (int)fsmState, PresenceText(presence.state), score, averageLuma,
+                  (int)fsmState, PresenceText(confirmedPresence), EvidenceText(presence.evidence),
+                  presence.confidence, presence.geometry_ok ? 1 : 0,
+                  score, averageLuma,
                   pose.avg_confidence, poseUsable ? 1 : 0, pose.shoulder_width, pose.neck_dy,
                   postureFlags.leaning ? 1 : 0, postureFlags.head_down ? 1 : 0,
                   postureFlags.static_posture ? 1 : 0, captureMs, inferenceMs,

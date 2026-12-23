@@ -54,16 +54,59 @@ TEST_CASE(Presence_NormalSittingPresent)
     MakeDefaultKeypoints(kp);
 
     const PresenceResult r = Presence_Evaluate(kp);
-    CHECK_EQ((int)r.state, (int)PRESENCE_PRESENT);
-    CHECK_TRUE(r.confidence >= 0.5f && r.confidence <= 1.0f);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_PRESENT);
+    CHECK_TRUE(r.geometry_ok);
+    // 头肩评分：H=0.9, S=0.9 -> P=0.9。
+    CHECK_NEAR(r.confidence, 0.90f, 1e-4f);
 }
 
-TEST_CASE(Presence_NullKeypointsIsAbsent)
+TEST_CASE(Presence_HeadShoulderScoringFormula)
 {
-    CHECK_EQ((int)Presence_Evaluate(nullptr).state, (int)PRESENCE_ABSENT);
+    // 验证 H/S/P 公式：仅头部强（低头/肩部被遮挡）与仅肩部强（头部低置信）。
+    float kp[EG_KEYPOINT_COUNT][3];
+
+    // 仅头部可见（头 3 点 > 0.35，肩部低置信）：H=0.50, S=0.05 -> P=0.2525 -> 中间区间。
+    MakeDefaultKeypoints(kp);
+    kp[0][2] = 0.50f;
+    kp[3][2] = 0.40f;
+    kp[4][2] = 0.40f;
+    kp[5][2] = 0.05f;
+    kp[6][2] = 0.05f;
+    PresenceResult r = Presence_Evaluate(kp);
+    CHECK_NEAR(r.confidence, 0.45f * 0.50f + 0.55f * 0.05f, 1e-4f);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_NONE);
+    CHECK_TRUE(r.geometry_ok);
+
+    // 头部全部低置信但双肩强：H=0.10, S=0.9 -> P=0.54 >= 0.38 -> PRESENT。
+    MakeDefaultKeypoints(kp);
+    kp[0][2] = 0.10f;
+    kp[3][2] = 0.10f;
+    kp[4][2] = 0.10f;
+    r = Presence_Evaluate(kp);
+    CHECK_NEAR(r.confidence, 0.45f * 0.10f + 0.55f * 0.90f, 1e-4f);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_PRESENT);
+
+    // 单肩缺失：S = 0.6*max + 0.4*min。
+    MakeDefaultKeypoints(kp);
+    kp[5][2] = 0.05f;   // 左肩缺失
+    kp[6][2] = 0.90f;   // 右肩强
+    kp[0][2] = 0.90f;
+    kp[3][2] = 0.80f;
+    kp[4][2] = 0.80f;
+    r = Presence_Evaluate(kp);
+    const float expectS = 0.6f * 0.90f + 0.4f * 0.05f;
+    CHECK_NEAR(r.confidence, 0.45f * 0.90f + 0.55f * expectS, 1e-4f);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 }
 
-TEST_CASE(Presence_TrueAbsentIsAbsent)
+TEST_CASE(Presence_NullKeypointsIsAbsentEvidence)
+{
+    const PresenceResult r = Presence_Evaluate(nullptr);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_ABSENT);
+    CHECK_FALSE(r.geometry_ok);
+}
+
+TEST_CASE(Presence_TrueAbsentIsAbsentEvidence)
 {
     float kp[EG_KEYPOINT_COUNT][3] = {};
     // 所有关键点置信度接近底噪（如日志中的真实离席 0.12~0.16）。
@@ -72,56 +115,73 @@ TEST_CASE(Presence_TrueAbsentIsAbsent)
         for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
             kp[i][2] = conf;
         }
-        CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
+        CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_ABSENT);
     }
 }
 
-TEST_CASE(Presence_CollapsedGhostKeypointsIsAbsentNotPresent)
+TEST_CASE(Presence_CollapsedGhostKeypointsIsAbsentEvidence)
 {
     // 实测空椅上的“幻觉关键点”：置信度 0.29~0.49 超过存在阈值，
-    // 但位置全部塌缩到同一点（肩宽 ~0.006，离散度 ~0）。不能判为在位。
+    // 但位置全部塌缩到同一点（肩宽 ~0.006，离散度 ~0）。不构成在位证据。
     float kp[EG_KEYPOINT_COUNT][3];
     MakeDefaultKeypoints(kp);
-    // 塌缩：所有头肩关键点坐标几乎重合
     SetKeypoint(kp, 0, 0.500f, 0.500f, 0.39f);
     SetKeypoint(kp, 3, 0.500f, 0.500f, 0.47f);
     SetKeypoint(kp, 4, 0.500f, 0.500f, 0.49f);
     SetKeypoint(kp, 5, 0.503f, 0.500f, 0.37f);
     SetKeypoint(kp, 6, 0.503f, 0.500f, 0.32f);
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
+    PresenceResult r = Presence_Evaluate(kp);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_ABSENT);
+    CHECK_FALSE(r.geometry_ok);
 
     // 肩宽过小（< EG_PRESENCE_MIN_SHOULDER_WIDTH）同样不构成人体证据
     MakeDefaultKeypoints(kp);
     SetKeypoint(kp, 5, 0.55f, 0.49f, 0.90f);
     SetKeypoint(kp, 6, 0.55f, 0.51f, 0.90f);
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
+    r = Presence_Evaluate(kp);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_ABSENT);
+    CHECK_FALSE(r.geometry_ok);
+}
+
+TEST_CASE(Presence_BackgroundHallucinationSinglePointIsAbsentEvidence)
+{
+    // 实测遮挡/空椅样本：头肩 5 点中最多 1 点超过 0.35 -> 几何不合格。
+    float kp[EG_KEYPOINT_COUNT][3] = {};
+    SetKeypoint(kp, 0, 0.14f, 0.33f, 0.30f);
+    SetKeypoint(kp, 3, 0.11f, 0.24f, 0.28f);
+    SetKeypoint(kp, 4, 0.08f, 0.50f, 0.46f);   // 唯一超过 0.35 的点
+    SetKeypoint(kp, 5, 0.52f, 0.20f, 0.18f);
+    SetKeypoint(kp, 6, 0.33f, 0.70f, 0.16f);
+    const PresenceResult r = Presence_Evaluate(kp);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_ABSENT);
+    CHECK_FALSE(r.geometry_ok);
 }
 
 TEST_CASE(Presence_OneSidedOcclusionNotAbsent)
 {
     float kp[EG_KEYPOINT_COUNT][3];
 
-    // 一侧肩部完全缺失：仍有另一侧肩部与头部证据 -> PRESENT。
+    // 一侧肩部完全缺失：仍有另一侧肩部与头部证据 -> PRESENT 证据。
     MakeDefaultKeypoints(kp);
     kp[5][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 
     MakeDefaultKeypoints(kp);
     kp[6][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 
-    // 只有肩部证据、头部全低（如低头看键盘）：仍为 PRESENT。
+    // 只有肩部证据、头部全低（如低头看键盘）：仍为 PRESENT 证据。
     MakeDefaultKeypoints(kp);
     kp[0][2] = 0.05f;
     kp[3][2] = 0.05f;
     kp[4][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 
-    // 只有头部证据、双肩缺失或低置信：仍为 PRESENT，不因肩部不可见判离席。
+    // 只有头部证据、双肩缺失或低置信：P=0.405 -> PRESENT 证据。
     MakeDefaultKeypoints(kp);
     kp[5][2] = 0.05f;
     kp[6][2] = 0.05f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 }
 
 TEST_CASE(Presence_WristDoesNotDecidePresence)
@@ -137,52 +197,43 @@ TEST_CASE(Presence_WristDoesNotDecidePresence)
     kp[6][2] = 0.05f;
     kp[9][2] = 0.95f;
     kp[10][2] = 0.95f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_ABSENT);
 
     // 手腕全低不影响人体存在证据。
     MakeDefaultKeypoints(kp);
     kp[9][2] = 0.0f;
     kp[10][2] = 0.0f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 }
 
-TEST_CASE(Presence_LowConfidenceHeadAndShouldersIsAbsent)
+TEST_CASE(Presence_MiddleBandEvidenceIsNone)
 {
+    // 中间区间：0.15 < P < 0.38 -> 无明确证据，交由状态机保持原状态。
     float kp[EG_KEYPOINT_COUNT][3];
-
-    // 头部/肩部置信度低于存在阈值：没有可信人体证据 -> ABSENT。
     MakeDefaultKeypoints(kp);
-    kp[0][2] = 0.30f;
-    kp[3][2] = 0.30f;
-    kp[4][2] = 0.30f;
-    kp[5][2] = 0.30f;
-    kp[6][2] = 0.30f;
-    kp[9][2] = 0.5f;
-    kp[10][2] = 0.5f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
-
-    // 全部 7 点平均置信度低：可靠无人证据。
-    MakeDefaultKeypoints(kp);
-    for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
-        kp[i][2] = 0.30f;
-    }
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
-    for (int i = 0; i < EG_KEYPOINT_COUNT; ++i) {
-        kp[i][2] = 0.20f;
-    }
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_ABSENT);
+    kp[0][2] = 0.40f;   // H = 0.40
+    kp[3][2] = 0.36f;
+    kp[4][2] = 0.36f;
+    kp[5][2] = 0.36f;   // S = 0.36
+    kp[6][2] = 0.36f;
+    const PresenceResult r = Presence_Evaluate(kp);
+    // P = 0.45*0.40 + 0.55*0.36 = 0.378 -> 略低于 0.38，落在中间区间。
+    CHECK_TRUE(r.confidence > EG_PRESENCE_ABSENT_THRESHOLD);
+    CHECK_TRUE(r.confidence < EG_PRESENCE_PRESENT_THRESHOLD);
+    CHECK_EQ((int)r.evidence, (int)PRESENCE_EVIDENCE_NONE);
+    CHECK_TRUE(r.geometry_ok);
 }
 
 TEST_CASE(Presence_HeadDownStillPresent)
 {
     float kp[EG_KEYPOINT_COUNT][3];
 
-    // 低头姿态变化导致头部置信度降低，但肩部证据仍在 -> PRESENT。
+    // 低头姿态变化导致头部置信度降低，但肩部证据仍在 -> PRESENT 证据。
     MakeDefaultKeypoints(kp);
     kp[0][2] = 0.10f;
     kp[3][2] = 0.10f;
     kp[4][2] = 0.10f;
-    CHECK_EQ((int)Presence_Evaluate(kp).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 }
 
 // ============================================================================
@@ -342,10 +393,10 @@ TEST_CASE(FatigueFSM_Update_InvalidArguments)
     FsmState state = FSM_AWAY_RESTING;
     const float before = fsm.fatigue_score;
 
-    CHECK_FALSE(FatigueFSM_Update(nullptr, PRESENCE_PRESENT, nullptr, 8.0f, &state));
-    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, nullptr));
-    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 0.0f, &state));
-    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, -1.0f, &state));
+    CHECK_FALSE(FatigueFSM_Update(nullptr, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state));
+    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, nullptr));
+    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 0.0f, &state));
+    CHECK_FALSE(FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, -1.0f, &state));
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.fatigue_score, before, 1e-6f);
 }
@@ -358,7 +409,7 @@ TEST_CASE(FatigueFSM_PresentGrowsRegardlessOfPosture)
 
     // 50 分钟末帧正好达到 100：该帧触发提醒，后续帧不再重复触发。
     for (int i = 0; i < 375; ++i) {
-        CHECK_TRUE(FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state));
+        CHECK_TRUE(FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state));
         if (i + 1 < 375) {
             CHECK_FALSE(fsm.load.reminder_fired);
         }
@@ -377,7 +428,7 @@ TEST_CASE(FatigueFSM_PresentWithUnavailablePostureStillGrows)
 
     // 姿态不可用（posture == NULL）：基础工作负荷仍按 PRESENT 增长，状态保持正常。
     for (int i = 0; i < 10; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
     }
     CHECK_NEAR(fsm.fatigue_score, 80.0f / 30.0f, 1e-3f);
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
@@ -391,7 +442,7 @@ TEST_CASE(FatigueFSM_PoorPostureMarksStateAndSeparateLoad)
     FsmState state = FSM_NORMAL_WORK;
     PostureFlags leaning = {true, false, false};
 
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, &leaning, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, &leaning, 8.0f, &state);
     CHECK_EQ((int)state, (int)FSM_SLOUCHING);
     CHECK_TRUE(fsm.last_flags.leaning);
     // 基础负荷增长速率不变；姿态负荷独立增长。
@@ -399,7 +450,7 @@ TEST_CASE(FatigueFSM_PoorPostureMarksStateAndSeparateLoad)
     CHECK_TRUE(fsm.load.posture_load > 0.0f);
 
     PostureFlags normal = {};
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, &normal, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, &normal, 8.0f, &state);
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
     CHECK_FALSE(fsm.last_flags.leaning);
 }
@@ -410,24 +461,24 @@ TEST_CASE(FatigueFSM_AwayRecoveryRequiresTwoAbsentSamples)
     FatigueFSM_Init(&fsm, 100.0f, 80.0f);  // 工作 +1/s，恢复 1.25/s
     FsmState state = FSM_NORMAL_WORK;
 
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
     CHECK_NEAR(fsm.fatigue_score, 16.0f, 1e-4f);
 
     // 第一帧 ABSENT：只计数，不恢复、不切换状态。
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_EQ(fsm.away_sample_count, 1);
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
     CHECK_NEAR(fsm.fatigue_score, 16.0f, 1e-4f);
 
     // 第二帧 ABSENT：进入恢复并按恢复速率下降。
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
     CHECK_NEAR(fsm.fatigue_score, 6.0f, 1e-4f);
 
     // 继续离席到零：负荷清零；恢复进度保留到确认返回。
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-6f);
     CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
 }
@@ -438,35 +489,73 @@ TEST_CASE(FatigueFSM_AwayProgressSurvivesSinglePresentFlicker)
     FatigueFSM_Init(&fsm, 100.0f, 80.0f);  // 工作 +1/s，恢复 1.25/s
     FsmState state = FSM_NORMAL_WORK;
 
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);  // 16
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);   // AWAY: 6, elapsed 8
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);  // 16
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);   // AWAY: 6, elapsed 8
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
     CHECK_NEAR(fsm.fatigue_score, 6.0f, 1e-4f);
 
     // 单帧在位抖动：暂停恢复、不清空恢复进度、不计入工作。
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
     CHECK_EQ(fsm.present_sample_count, 1);
     CHECK_NEAR(fsm.away_elapsed_sec, 8.0f, 1e-4f);
     CHECK_NEAR(fsm.fatigue_score, 6.0f, 1e-4f);
     CHECK_TRUE(state != FSM_AWAY_RESTING);
 
     // 再次离开：重新确认后回到恢复态，在原有恢复进度上继续累计。
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
-    FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.away_elapsed_sec, 16.0f, 1e-4f);
     CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-4f);
 
     // 连续两帧确认在位：清空恢复进度并恢复工作累计。
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
     CHECK_EQ(fsm.present_sample_count, 2);
     CHECK_NEAR(fsm.away_elapsed_sec, 0.0f, 1e-6f);
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
     CHECK_TRUE(fsm.fatigue_score > 0.0f);
+}
+
+TEST_CASE(FatigueFSM_MiddleBandEvidenceHoldsStateAndClearsCounters)
+{
+    FatigueFSM fsm;
+    FatigueFSM_Init(&fsm, 100.0f, 80.0f);  // 工作 +1/s，恢复 1.25/s
+    FsmState state = FSM_NORMAL_WORK;
+
+    // 连续 2 次在位证据 -> 确认在位。
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
+    CHECK_EQ((int)FatigueFSM_GetPresence(&fsm), (int)PRESENCE_PRESENT);
+
+    // 单次不在位证据：计数 1，状态不变。
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
+    CHECK_EQ(fsm.away_sample_count, 1);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+
+    // 中间区间证据：清零切换计数、保持原状态（仍为在位并继续累计工作负荷）。
+    const float before = fsm.fatigue_score;
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_NONE, nullptr, 8.0f, &state);
+    CHECK_EQ(fsm.away_sample_count, 0);
+    CHECK_EQ(fsm.present_sample_count, 0);
+    CHECK_EQ((int)FatigueFSM_GetPresence(&fsm), (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+    CHECK_NEAR(fsm.fatigue_score, before + 100.0f / 100.0f * 8.0f, 1e-4f);
+
+    // 中间区间后：单次不在位证据不足以确认离席。
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_NONE, nullptr, 8.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
+    CHECK_EQ(fsm.away_sample_count, 1);
+    CHECK_EQ((int)FatigueFSM_GetPresence(&fsm), (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
+
+    // 连续第 2 次不在位证据 -> 确认离席并进入恢复。
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
+    CHECK_EQ((int)FatigueFSM_GetPresence(&fsm), (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
 }
 
 TEST_CASE(FatigueFSM_ReminderHysteresis)
@@ -478,23 +567,23 @@ TEST_CASE(FatigueFSM_ReminderHysteresis)
     // 99 不触发。
     fsm.fatigue_score = 99.0f;
     fsm.load.work_load = 99.0f;
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 0.5f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 0.5f, &state);
     CHECK_FALSE(fsm.load.reminder_active);
     CHECK_FALSE(fsm.load.reminder_fired);
 
     // 跨过 100：触发一次。
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 1.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 1.0f, &state);
     CHECK_TRUE(fsm.load.reminder_active);
     CHECK_TRUE(fsm.load.reminder_fired);
 
     // 持续超过 100 不重复触发。
-    FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 1.0f, &state);
+    FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 1.0f, &state);
     CHECK_TRUE(fsm.load.reminder_active);
     CHECK_FALSE(fsm.load.reminder_fired);
 
     // 下降到 60 以上仍保持提醒（迟滞）：把负荷降到 60~100 区间内验证。
     for (int i = 0; i < 30 && fsm.fatigue_score > 68.0f; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     }
     CHECK_TRUE(fsm.fatigue_score > 60.0f);
     CHECK_TRUE(fsm.fatigue_score < 100.0f);
@@ -502,14 +591,14 @@ TEST_CASE(FatigueFSM_ReminderHysteresis)
 
     // 降到 60 以下解除提醒。
     for (int i = 0; i < 10 && fsm.fatigue_score > 55.0f; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     }
     CHECK_FALSE(fsm.load.reminder_active);
 
     // 再次达到 100 允许新一轮提醒。
     bool firedAgain = false;
     for (int i = 0; i < 30 && fsm.fatigue_score < 121.0f; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
         if (fsm.load.reminder_fired) {
             firedAgain = true;
             CHECK_TRUE(fsm.fatigue_score >= 100.0f);
@@ -530,7 +619,7 @@ TEST_CASE(FatigueFSM_ProductionSchedule_Work50MinRest10Min)
 
     // 375 * 8s = 3000s（50 分钟）达到提醒阈值。
     for (int i = 0; i < 375; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_PRESENT, nullptr, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_PRESENT, nullptr, 8.0f, &state);
     }
     CHECK_EQ((int)state, (int)FSM_NORMAL_WORK);
     CHECK_NEAR(fsm.fatigue_score, 100.0f, 0.1f);
@@ -538,14 +627,14 @@ TEST_CASE(FatigueFSM_ProductionSchedule_Work50MinRest10Min)
 
     // 离席约 5 分钟恢复约一半。
     for (int i = 0; i < 38; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     }
     CHECK_EQ((int)state, (int)FSM_AWAY_RESTING);
     CHECK_NEAR(fsm.fatigue_score, 50.67f, 0.3f);
 
     // 继续超过 10 分钟恢复到 0。
     for (int i = 0; i < 40; ++i) {
-        FatigueFSM_Update(&fsm, PRESENCE_ABSENT, nullptr, 8.0f, &state);
+        FatigueFSM_Update(&fsm, PRESENCE_EVIDENCE_ABSENT, nullptr, 8.0f, &state);
     }
     CHECK_NEAR(fsm.fatigue_score, 0.0f, 1e-4f);
     CHECK_FALSE(fsm.load.reminder_active);
@@ -600,25 +689,25 @@ TEST_CASE(FatigueFSM_SetScoreSyncsWorkLoadAndReminder)
 TEST_CASE(FatigueFSM_ClassifySample_CompatibilityAdapter)
 {
     PoseDescriptor pose = MakePose();
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_PRESENT);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).evidence, (int)PRESENCE_EVIDENCE_PRESENT);
 
     pose = MakePose();
     pose.avg_confidence = 0.20f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).evidence, (int)PRESENCE_EVIDENCE_ABSENT);
 
     // 几何不可信且平均置信度低于底噪：无人候选，而不是姿态可用。
     pose = MakePose();
     pose.avg_confidence = 0.30f;
     pose.shoulder_width = 0.01f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).evidence, (int)PRESENCE_EVIDENCE_ABSENT);
 
     // 姿态几何不可信（肩宽过小）：不视为在位 -> ABSENT。
     pose = MakePose();
     pose.shoulder_width = 0.01f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 80.0f).evidence, (int)PRESENCE_EVIDENCE_ABSENT);
 
     pose = MakePose();
     pose.avg_confidence = 0.05f;
-    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 8.0f).state, (int)PRESENCE_ABSENT);
-    CHECK_EQ((int)FatigueFSM_ClassifySample(nullptr, 80.0f).state, (int)PRESENCE_ABSENT);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(&pose, 8.0f).evidence, (int)PRESENCE_EVIDENCE_ABSENT);
+    CHECK_EQ((int)FatigueFSM_ClassifySample(nullptr, 80.0f).evidence, (int)PRESENCE_EVIDENCE_ABSENT);
 }

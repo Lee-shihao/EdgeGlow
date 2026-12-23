@@ -71,22 +71,27 @@ const WorkLoad* FatigueFSM_GetLoad(const FatigueFSM* fsm)
     return fsm == NULL ? NULL : &fsm->load;
 }
 
+PresenceState FatigueFSM_GetPresence(const FatigueFSM* fsm)
+{
+    return fsm == NULL ? PRESENCE_ABSENT : fsm->presence;
+}
+
 PresenceResult FatigueFSM_ClassifySample(const PoseDescriptor* pose, float avg_luma)
 {
     // 保持旧接口可用（仅用于测试/兼容）。在位判定由 PresenceDetector 基于
-    // 原始关键点完成；这里按姿态可用性给出二元结论：姿态可用即视为在场，
-    // 否则视为不在场。画面亮度不再参与在位判定（过曝由摄像头预热层处理）。
+    // 原始关键点完成；这里按姿态可用性给出证据：姿态可用即视为在位证据，
+    // 否则视为不在位证据。画面亮度不再参与在位判定。
     (void)avg_luma;
-    PresenceResult result = {PRESENCE_ABSENT, 0.0f};
+    PresenceResult result = {PRESENCE_EVIDENCE_ABSENT, 0.0f, false};
     if (pose == NULL) {
         return result;
     }
+    result.confidence = pose->avg_confidence;
     if (Posture_IsUsable(pose)) {
-        result.state = PRESENCE_PRESENT;
-        result.confidence = pose->avg_confidence;
+        result.evidence = PRESENCE_EVIDENCE_PRESENT;
+        result.geometry_ok = true;
         return result;
     }
-    result.confidence = pose->avg_confidence;
     return result;
 }
 
@@ -108,41 +113,47 @@ static void update_posture_load(WorkLoad* load, PresenceState presence,
     load->posture_load = next;
 }
 
-/* 阶段 1：状态转移与连续确认计数。不修改工作负荷。返回更新后的状态。 */
-static FsmState advance_state(FatigueFSM* fsm, PresenceState presence)
+/* 阶段 1：按单次采样证据做连续确认与状态转移。不修改工作负荷。返回更新后的状态。 */
+static FsmState advance_state(FatigueFSM* fsm, PresenceEvidence evidence)
 {
     const FsmState prev = fsm->last_state;
     FsmState next = prev;
 
-    if (presence == PRESENCE_PRESENT) {
+    if (evidence == PRESENCE_EVIDENCE_PRESENT) {
         fsm->away_sample_count = 0;
         if (fsm->present_sample_count < EG_RETURN_CONFIRM_SAMPLES) {
             ++fsm->present_sample_count;
         }
         if (fsm->present_sample_count >= EG_RETURN_CONFIRM_SAMPLES) {
             // 连续确认返回：清空离席恢复进度。
+            fsm->presence = PRESENCE_PRESENT;
             fsm->away_elapsed_sec = 0.0f;
             fsm->recovering = false;
             next = FSM_NORMAL_WORK;
         } else if (prev == FSM_AWAY_RESTING) {
-            // 恢复中单帧 PRESENT 抖动：暂停恢复、保留进度、离开恢复角标。
+            // 恢复中单帧在位证据：暂停恢复、保留进度、离开恢复角标。
             next = FSM_SLOUCHING;
         }
-    } else { /* PRESENCE_ABSENT */
+    } else if (evidence == PRESENCE_EVIDENCE_ABSENT) {
         fsm->present_sample_count = 0;
         if (fsm->away_sample_count < EG_AWAY_CONFIRM_SAMPLES) {
             ++fsm->away_sample_count;
         }
         if (fsm->away_sample_count >= EG_AWAY_CONFIRM_SAMPLES) {
+            fsm->presence = PRESENCE_ABSENT;
             next = FSM_AWAY_RESTING;
         }
+    } else {
+        // 中间区间：清零切换计数，保持原状态与确认结果。
+        fsm->away_sample_count = 0;
+        fsm->present_sample_count = 0;
     }
 
     fsm->last_state = next;
     return next;
 }
 
-bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
+bool FatigueFSM_Update(FatigueFSM* fsm, PresenceEvidence evidence,
                        const PostureFlags* posture, float dt, FsmState* out_state)
 {
     if (fsm == NULL || out_state == NULL || !(dt > 0.0f)) {
@@ -150,19 +161,27 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
     }
 
     // ---- 1. 状态转移与确认计数（不触碰工作负荷）----
-    (void)advance_state(fsm, presence);
+    (void)advance_state(fsm, evidence);
+
+    // 有效在位状态：显式证据优先；中间区间（NONE）沿用已确认状态（保持原状态）。
+    PresenceState effective = fsm->presence;
+    if (evidence == PRESENCE_EVIDENCE_PRESENT) {
+        effective = PRESENCE_PRESENT;
+    } else if (evidence == PRESENCE_EVIDENCE_ABSENT) {
+        effective = PRESENCE_ABSENT;
+    }
 
     // ---- 2. 基础工作负荷：只由在位状态驱动，与姿态可用性无关 ----
     bool worked = false;
-    if (presence == PRESENCE_PRESENT) {
-        // 恢复中或恢复刚被中断后的单帧 PRESENT：等待连续确认返回，不计入工作。
+    if (effective == PRESENCE_PRESENT) {
+        // 恢复中或恢复刚被中断后的单帧在位证据：等待连续确认返回，不计入工作。
         if (!fsm->recovering ||
             fsm->present_sample_count >= EG_RETURN_CONFIRM_SAMPLES) {
             const float rate = BASE_RATE_TOTAL / fsm->work_duration_sec;
             fsm->load.work_load = clamp_nonnegative(fsm->load.work_load + rate * dt);
             worked = true;
         }
-    } else if (presence == PRESENCE_ABSENT && fsm->last_state == FSM_AWAY_RESTING) {
+    } else if (fsm->last_state == FSM_AWAY_RESTING) {
         // 确认离席并处于恢复态：每帧按恢复速率下降（含刚进入恢复的这一帧）。
         // 单帧 PRESENT 抖动后再次确认 ABSENT 时，沿用已累计的恢复进度。
         fsm->recovering = true;
@@ -180,7 +199,6 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
     }
 
     fsm->load.reminder_fired = false;
-    fsm->presence = presence;
     memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
 
     if (worked) {
@@ -192,7 +210,7 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceState presence,
         }
     }
 
-    update_posture_load(&fsm->load, presence, posture, dt,
+    update_posture_load(&fsm->load, effective, posture, dt,
                         fsm->work_duration_sec, fsm->rest_duration_sec);
 
     // ---- 3. 提醒迟滞：达到触发阈值后保持激活，直到负荷降到解除阈值以下 ----
