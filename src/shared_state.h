@@ -14,7 +14,9 @@ enum class AppState : uint8_t {
     AWAY_RESTING,         // 离开座位恢复中
     PAUSED_MANUAL,        // 用户手动暂停
     PAUSED_MEETING,       // 摄像头被会议软件占用，静默挂起
-    PAUSED_SYSTEM         // 锁屏 / 休眠 / 全屏独占挂起
+    PAUSED_SYSTEM,        // 锁屏 / 休眠 / 全屏独占挂起
+    UNKNOWN,
+    LOW_ACTIVITY
 };
 
 enum class RuntimeStatus : uint8_t {
@@ -53,7 +55,7 @@ struct Telemetry {
     float center_y = 0.0f;
     float avg_confidence = 0.0f;
     bool present = false;
-    int presence_state = 0;          // PresenceState 枚举值
+    int presence_state = 2;          // PresenceState 枚举值，初始 UNKNOWN
     float presence_confidence = 0.0f;
     bool pose_usable = false;
     bool leaning = false;
@@ -68,6 +70,7 @@ struct Telemetry {
     wchar_t last_error[160] = {};
     unsigned long long last_sample_tick_ms = 0;
     int sample_interval_sec = 0;      // 当前生效的采样周期（含自适应降频）；0=未设置
+    int calibration_samples = 0;
     DebugKeypoint keypoints[7] = {};
 
     // 调试预览：192x192 letterbox 帧与推理输出的 17 个原始关键点。
@@ -81,6 +84,7 @@ struct SharedState {
     std::atomic<AppState> current_state{AppState::NORMAL_WORK};
     std::atomic<float>    fatigue_score{0.0f};      // 工作负荷：100 = 提醒阈值，超过后继续累加用于增强光晕
     std::atomic<bool>     reminder_active{false};  // 工作休息提醒（带迟滞）
+    std::atomic<unsigned long long> posture_reminder_until_ms{0};
     std::atomic<bool>     calibrate_request{false}; // UI 线程置位，Worker 线程执行基准坐姿校准
     std::atomic<bool>     reset_request{false};     // UI 线程置位，手动清零疲劳值
     std::atomic<bool>     test_glow_active{false};  // UI 线程预览 3 秒红光标志
@@ -104,6 +108,7 @@ struct SharedState {
     float                 today_work_sec{0.0f};
     float                 today_rest_sec{0.0f};
     float                 today_poor_sec{0.0f};
+    float                 today_unknown_sec{0.0f};
     float                 current_streak_sec{0.0f};
     float                 longest_streak_sec{0.0f};
     uint32_t              today_reminders{0};
@@ -127,6 +132,8 @@ inline const wchar_t* AppStateText(AppState state)
     case AppState::PAUSED_MANUAL:      return EdgeGlow_Text(L"手动暂停", L"Manually paused");
     case AppState::PAUSED_MEETING:     return EdgeGlow_Text(L"会议占用", L"Meeting / camera occupied");
     case AppState::PAUSED_SYSTEM:      return EdgeGlow_Text(L"系统挂起", L"System suspended");
+    case AppState::UNKNOWN:            return EdgeGlow_Text(L"暂无法判断", L"Awaiting reliable observation");
+    case AppState::LOW_ACTIVITY:       return EdgeGlow_Text(L"久未活动", L"Low activity");
     default:                           return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }

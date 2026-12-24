@@ -1,5 +1,7 @@
 # 详细设计说明书：EdgeGlow —— Windows 原生视觉感知屏幕边缘光防久坐系统
 
+> 本文保留历史设计背景。v1.2.1 的观测、校准、采样与时间结算以 [v1.2.1 实现说明](EdgeGlow_v1.2.1_changes.md) 和当前代码为准；下文的双帧、二值在位及旧模型类型描述不再适用。
+
 **文档版本**：V1.0  
 **目标平台**：Windows 10 / Windows 11 (x64)  
 **核心技术栈**：C11 / C++17、Win32 API、Windows Media Foundation、GDI+、ONNX Runtime C API  

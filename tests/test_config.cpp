@@ -47,7 +47,7 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     CHECK_SCONTAINS(bytes, "HasBaseline=0");
 
     // Also covers the has_baseline == true branch of Config_WriteAll.
-    CHECK_TRUE(Config_WriteBaseline(0.21f, 0.11f));
+    CHECK_TRUE(Config_WriteBaseline(0.21f, 0.11f, 1.0f));
     CHECK_TRUE(Config_WriteAll());
     CHECK_SCONTAINS(ReadFileBytes(ExeIniPath()), "HasBaseline=1");
 }
@@ -65,14 +65,14 @@ TEST_CASE(Config_ClampsInjectedValues)
         "MaxWidthPx=10\n"
         "MaxAlpha=999\n"
         "[Calibration]\n"
-        "HasBaseline=1\n"
+        "HasBaseline=1\nGeometryVersion=2\n"
         "BaseShoulderWidth=0.25\n"
         "BaseNeckDy=0.15\n";
     REQUIRE(WriteFileText(ExeIniPath(), ini));
     Config_Init();
 
     const EdgeGlowConfig* cfg = Config_Get();
-    CHECK_EQ(cfg->sample_interval_sec, 300);
+    CHECK_EQ(cfg->sample_interval_sec, 30);
     CHECK_EQ(cfg->log_level, 4);
     CHECK_EQ(cfg->glow_color_rgb, 123);
     CHECK_EQ(cfg->min_width_px, 50);
@@ -146,7 +146,7 @@ TEST_CASE(Config_WriteBaselinePersistsAndReloads)
     Config_Init();
     CHECK_FALSE(Config_Get()->has_baseline);
 
-    CHECK_TRUE(Config_WriteBaseline(0.23456f, 0.12345f));
+    CHECK_TRUE(Config_WriteBaseline(0.23456f, 0.12345f, 1.0f));
     const EdgeGlowConfig* cfg = Config_Get();
     CHECK_TRUE(cfg->has_baseline);
     CHECK_NEAR(cfg->base_shoulder_width, 0.23456f, 1e-4f);
@@ -191,7 +191,7 @@ TEST_CASE(Config_FallsBackWhenExeIniWriteFails)
     REQUIRE(CreateDirectoryW(ExeIniPath().c_str(), nullptr) != FALSE);
 
     Config_Init();
-    CHECK_TRUE(Config_WriteBaseline(0.3f, 0.2f));
+    CHECK_TRUE(Config_WriteBaseline(0.3f, 0.2f, 1.0f));
     const std::wstring fallbackIni = FallbackIniPath();
     CHECK_WSTREQ(Config_GetIniPath(), fallbackIni.c_str());
     CHECK_TRUE(FileExists(FallbackIniPath()));
@@ -213,7 +213,7 @@ TEST_CASE(Config_WriteBaselineFailsWhenBothPathsUnwritable)
 
     Config_Init();
     const std::wstring exeIni = ExeIniPath();
-    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f, 1.0f));
     CHECK_FALSE(Config_Get()->has_baseline);
     CHECK_WSTREQ(Config_GetIniPath(), exeIni.c_str());
     CHECK_FALSE(Config_WriteAll());
@@ -230,7 +230,7 @@ TEST_CASE(Config_WorksWithoutLoggerInitialized)
     Config_Init();
     const std::wstring exeIni = ExeIniPath();
     CHECK_WSTREQ(Config_GetIniPath(), exeIni.c_str());
-    CHECK_TRUE(Config_WriteBaseline(0.27f, 0.14f));
+    CHECK_TRUE(Config_WriteBaseline(0.27f, 0.14f, 1.0f));
     CHECK_TRUE(FileExists(ExeIniPath()));
     Log_Init();
 }
@@ -246,7 +246,7 @@ TEST_CASE(Config_FallbackPathFailureWhenAlreadyUsingFallback)
 
     DeleteFileIfExists(fallbackIni);
     REQUIRE(CreateDirectoryW(fallbackIni.c_str(), nullptr) != FALSE);
-    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f, 1.0f));
     DeleteDirectoryIfExists(fallbackIni);
 }
 
@@ -256,7 +256,7 @@ TEST_CASE(Config_WriteFailsWithoutLoggerFallback)
     REQUIRE(CreateDirectoryW(ExeIniPath().c_str(), nullptr) != FALSE);
     Log_Shutdown();
     Config_Init();
-    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f, 1.0f));
     Log_Init();
     DeleteDirectoryIfExists(ExeIniPath());
 }
@@ -268,7 +268,7 @@ TEST_CASE(Config_WriteFailureAfterLoggerShutdown)
     Log_Shutdown();
     REQUIRE(CreateDirectoryW(ExeIniPath().c_str(), nullptr) != FALSE);
     REQUIRE(EnsureDirectory(FallbackIniPath()));
-    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f));
+    CHECK_FALSE(Config_WriteBaseline(0.3f, 0.2f, 1.0f));
     Log_Init();
     DeleteDirectoryIfExists(ExeIniPath());
     DeleteDirectoryIfExists(FallbackIniPath());

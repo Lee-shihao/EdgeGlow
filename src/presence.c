@@ -23,8 +23,21 @@ static float dist2d(float y0, float x0, float y1, float x1)
 
 static bool in_frame(const float kp[EG_KEYPOINT_COUNT][3], int index)
 {
-    return kp[index][1] >= 0.0f && kp[index][1] <= 1.0f &&
+    return isfinite(kp[index][2]) && kp[index][2] >= 0.0f && kp[index][2] <= 1.0f &&
+           kp[index][1] >= 0.0f && kp[index][1] <= 1.0f &&
            kp[index][0] >= 0.0f && kp[index][0] <= 1.0f;
+}
+
+bool Presence_KeypointValid(const float kp[EG_KEYPOINT_COUNT][3], int index, float min_score)
+{
+    return kp != NULL && index >= 0 && index < EG_KEYPOINT_COUNT &&
+           in_frame(kp, index) && kp[index][2] >= min_score;
+}
+
+bool Presence_ImageUsable(float avg_luma)
+{
+    return isfinite(avg_luma) && avg_luma >= EG_PRESENCE_MIN_SAMPLE_LUMA &&
+           avg_luma < EG_PRESENCE_MAX_SAMPLE_LUMA;
 }
 
 // 关键点可见置信度：画面外的点视作无证据（0）。
@@ -99,9 +112,22 @@ static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3])
 
 PresenceResult Presence_Evaluate(const float kp[EG_KEYPOINT_COUNT][3])
 {
-    PresenceResult result = {PRESENCE_EVIDENCE_ABSENT, 0.0f, false};
+    PresenceResult result = {PRESENCE_EVIDENCE_NONE, 0.0f, false};
     if (kp == NULL) {
         return result;
+    }
+
+    const int indices[5] = {0, 3, 4, 5, 6};
+    for (int i = 0; i < 5; ++i) {
+        const int k = indices[i];
+        if (!isfinite(kp[k][0]) || !isfinite(kp[k][1]) ||
+            !isfinite(kp[k][2]) || kp[k][2] < 0.0f || kp[k][2] > 1.0f) {
+            return result;
+        }
+        // 高分但落在 padding/图像外的点意味着观测矛盾，不是无人。
+        if (kp[k][2] >= EG_PRESENCE_CONF && !in_frame(kp, k)) {
+            return result;
+        }
     }
 
     const float nose = visible_conf(kp, EG_KP_NOSE);
@@ -123,22 +149,13 @@ PresenceResult Presence_Evaluate(const float kp[EG_KEYPOINT_COUNT][3])
     const float score = 0.45f * head_score + 0.55f * shoulder_score;
     result.confidence = clamp01(score);
 
-    // 2. 关键点空间位置合理性（排除背景误识别）。
-    //    不合理时这些关键点不构成可信的人体证据：按“无人在位证据”处理。
-    if (!has_plausible_geometry(kp)) {
+    result.geometry_ok = has_plausible_geometry(kp);
+    // 低分无人候选独立于几何门控；几何失败本身永远不证明离席。
+    const float strongest = max3(head_score, left_shoulder, right_shoulder);
+    if (score <= EG_PRESENCE_ABSENT_THRESHOLD && strongest < EG_PRESENCE_CONF) {
         result.evidence = PRESENCE_EVIDENCE_ABSENT;
-        result.geometry_ok = false;
-        return result;
-    }
-    result.geometry_ok = true;
-
-    // 3. 双阈值判定证据等级（中间区间留给状态机保持原状态）。
-    if (score >= EG_PRESENCE_PRESENT_THRESHOLD) {
+    } else if (result.geometry_ok && score >= EG_PRESENCE_PRESENT_THRESHOLD) {
         result.evidence = PRESENCE_EVIDENCE_PRESENT;
-    } else if (score <= EG_PRESENCE_ABSENT_THRESHOLD) {
-        result.evidence = PRESENCE_EVIDENCE_ABSENT;
-    } else {
-        result.evidence = PRESENCE_EVIDENCE_NONE;
     }
     return result;
 }

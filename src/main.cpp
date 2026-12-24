@@ -14,6 +14,9 @@
 #include "preview_window.h"
 #include "resource.h"
 #include "sample_policy.h"
+#include "calibration.h"
+#include "reminder_policy.h"
+#include "camera_geometry.h"
 #include "status_window.h"
 #include "tray_win32.h"
 #include "version.h"
@@ -40,8 +43,6 @@ const UINT kStatusMessage = WM_APP + 2;
 const UINT_PTR kAnimationTimer = 2001;
 const double kPi = 3.14159265358979323846;
 const DWORD kWorkerExitTimeoutMs = 5000;
-const int kCalibrationMinFrames = 3;
-const int kCalibrationMaxFrames = 8;
 const ULONGLONG kFullscreenLogIntervalMs = 5000;
 
 struct InstanceMutexGuard {
@@ -93,7 +94,7 @@ HANDLE g_workerThread = nullptr;
 HANDLE g_stopEvent = nullptr;
 UINT_PTR g_animationTimerId = 0;
 ULONG_PTR g_gdiplusToken = 0;
-alignas(32) uint8_t g_frame_pair[2][192 * 192 * 3] = {};
+alignas(32) uint8_t g_frame_rgb[192 * 192 * 3] = {};
 bool g_overlayAvailable = false;
 ULONGLONG g_lastFullscreenLogTick = 0;
 
@@ -123,53 +124,9 @@ void UpdateOverlayTelemetry(SharedState* state, float elapsedMs, bool visible,
     ReleaseSRWLockExclusive(&state->telemetry_lock);
 }
 
-struct CalibrationAccumulator {
-    int frames = 0;
-    float shoulder_sum = 0.0f;
-    float neck_sum = 0.0f;
-    float min_shoulder = 1e9f;
-    float max_shoulder = 0.0f;
-    float min_neck = 1e9f;
-    float max_neck = 0.0f;
-};
-
-void CalibrationAccumulator_Reset(CalibrationAccumulator* acc)
-{
-    *acc = CalibrationAccumulator{};
-}
-
-void CalibrationAccumulator_Add(CalibrationAccumulator* acc, const PoseDescriptor& pose)
-{
-    acc->shoulder_sum += pose.shoulder_width;
-    acc->neck_sum += pose.neck_dy;
-    if (pose.shoulder_width < acc->min_shoulder) acc->min_shoulder = pose.shoulder_width;
-    if (pose.shoulder_width > acc->max_shoulder) acc->max_shoulder = pose.shoulder_width;
-    if (pose.neck_dy < acc->min_neck) acc->min_neck = pose.neck_dy;
-    if (pose.neck_dy > acc->max_neck) acc->max_neck = pose.neck_dy;
-    ++acc->frames;
-}
-
-bool CalibrationAccumulator_IsConsistent(const CalibrationAccumulator* acc)
-{
-    if (acc->frames < 2) {
-        return false;
-    }
-    const float span_shoulder = acc->max_shoulder - acc->min_shoulder;
-    const float span_neck = acc->max_neck - acc->min_neck;
-    return span_shoulder <= 0.02f && span_neck <= 0.02f;
-}
-
-void CalibrationAccumulator_Mean(const CalibrationAccumulator* acc,
-                                 float* out_shoulder, float* out_neck)
-{
-    const float count = static_cast<float>(acc->frames > 0 ? acc->frames : 1);
-    *out_shoulder = acc->shoulder_sum / count;
-    *out_neck = acc->neck_sum / count;
-}
-
 const wchar_t* PresenceText(PresenceState state)
 {
-    return state == PRESENCE_PRESENT ? L"PRESENT" : L"ABSENT";
+    return state == PRESENCE_PRESENT ? L"PRESENT" : state == PRESENCE_ABSENT ? L"ABSENT" : L"UNKNOWN";
 }
 
 const wchar_t* EvidenceText(PresenceEvidence evidence)
@@ -184,457 +141,225 @@ const wchar_t* EvidenceText(PresenceEvidence evidence)
 unsigned __stdcall WorkerThread(void* parameter)
 {
     SharedState* state = static_cast<SharedState*>(parameter);
-    LOG_INFO(L"Worker thread started");
     const EdgeGlowConfig* config = Config_Get();
-
+    LOG_INFO(L"Worker thread started (single-frame sampling, observation contract v2)");
     if (!Camera_InitSubsystem()) {
         state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::CAMERA_ERROR));
         SetLastErrorTelemetry(state, ERROR_DLL_INIT_FAILED, L"Camera subsystem init failed");
-        LOG_ERROR(L"Camera subsystem init failed; worker exiting");
-        if (g_hwnd != nullptr) {
-            (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
-        }
         return 0;
     }
-
     if (!Inference_Init()) {
         state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::MODEL_ERROR));
         SetLastErrorTelemetry(state, ERROR_MOD_NOT_FOUND, L"Inference/model init failed");
-        LOG_ERROR(L"Inference init failed; worker exiting");
         Camera_ShutdownSubsystem();
-        if (g_hwnd != nullptr) {
-            (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
-        }
         return 0;
     }
-
-    {
-        AcquireSRWLockExclusive(&state->telemetry_lock);
-        state->telemetry.mock_mode = Inference_IsMockMode();
-        ReleaseSRWLockExclusive(&state->telemetry_lock);
-    }
-    state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
-
     WorkStats stats;
     WorkStats_Load(&stats);
-    const uint32_t startupDay = WorkStats_LocalDayKey();
-    if (startupDay != 0 && WorkStats_RollDay(&stats, startupDay)) {
-        LOG_INFO(L"Work stats: new day %u, previous archived", startupDay);
-    }
-    const auto publishStats = [&]() {
-        AcquireSRWLockExclusive(&state->telemetry_lock);
-        state->today_work_sec = stats.work_sec;
-        state->today_rest_sec = stats.rest_sec;
-        state->today_poor_sec = stats.poor_posture_sec;
-        state->current_streak_sec = stats.current_streak_sec;
-        state->longest_streak_sec = stats.longest_streak_sec;
-        state->today_reminders = stats.reminder_count;
-        ReleaseSRWLockExclusive(&state->telemetry_lock);
-    };
-    publishStats();
-
+    WorkStats_RollDay(&stats, WorkStats_LocalDayKey());
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, static_cast<float>(EG_WORK_DURATION_SEC),
-                    static_cast<float>(EG_REST_DURATION_SEC));
-    PostureAnalyzer postureAnalyzer;
-    Posture_Init(&postureAnalyzer);
-    CalibrationAccumulator calibration;
-    CalibrationAccumulator_Reset(&calibration);
-    FatigueState persistedState = {};
-    if (FatigueState_Load(&persistedState)) {
-        const float restoredScore = FatigueState_ApplyOfflineDecay(
-            persistedState.fatigue_score,
-            persistedState.saved_at_unix_ms,
-            FatigueState_NowUnixMs(),
-            static_cast<float>(EG_REST_DURATION_SEC));
-        FatigueFSM_SetScore(&fsm, restoredScore);
-        state->fatigue_score.store(restoredScore);
-        LOG_INFO(L"Fatigue state restored: score=%.1f savedAtMs=%llu",
-                 restoredScore,
-                 static_cast<unsigned long long>(persistedState.saved_at_unix_ms));
-    } else {
-        FatigueFSM_SetScore(&fsm, 0.0f);
-        state->fatigue_score.store(0.0f);
-        LOG_INFO(L"Fatigue state unavailable; starting at zero");
+    FatigueFSM_Init(&fsm, EG_WORK_DURATION_SEC, EG_REST_DURATION_SEC);
+    FatigueState persisted{};
+    if (FatigueState_Load(&persisted)) {
+        FatigueFSM_SetScore(&fsm, FatigueState_ApplyOfflineDecay(
+            persisted.fatigue_score, persisted.saved_at_unix_ms,
+            FatigueState_NowUnixMs(), EG_REST_DURATION_SEC));
     }
-    (void)FatigueState_Save(FatigueFSM_GetScore(&fsm));
-    if (config->has_baseline) {
-        Posture_SetBaseline(&postureAnalyzer, config->base_shoulder_width, config->base_neck_dy);
+    PostureAnalyzer posture;
+    Posture_Init(&posture);
+    float baselineAspect = config->base_aspect_ratio;
+    if (config->has_baseline) Posture_SetBaseline(&posture, config->base_shoulder_width, config->base_neck_dy);
+    CalibrationSession calibration;
+    PostureReminder postureReminder;
+    ULONGLONG lastFrameTick = 0, lastSaveTick = GetTickCount64();
+    int intervalSec = config->sample_interval_sec;
+    const auto publish = [&]() {
+        state->fatigue_score.store(FatigueFSM_GetScore(&fsm));
+        state->reminder_active.store(fsm.load.reminder_active);
+        AcquireSRWLockExclusive(&state->telemetry_lock);
+        state->today_work_sec=stats.work_sec; state->today_rest_sec=stats.rest_sec;
+        state->today_poor_sec=stats.poor_posture_sec;
+        state->today_unknown_sec=stats.unknown_sec;
+        state->current_streak_sec=stats.current_streak_sec; state->longest_streak_sec=stats.longest_streak_sec;
+        state->today_reminders=stats.reminder_count;
+        state->telemetry.mock_mode=Inference_IsMockMode();
+        state->telemetry.sample_interval_sec=intervalSec;
+        state->telemetry.calibration_samples=calibration.progress();
+        state->telemetry.presence_state=static_cast<int>(fsm.presence);
+        state->telemetry.present=fsm.presence==PRESENCE_PRESENT;
+        ReleaseSRWLockExclusive(&state->telemetry_lock);
         AcquireSRWLockExclusive(&state->calib_lock);
-        state->has_baseline = true;
-        state->baseline_pose.shoulder_width_px = config->base_shoulder_width;
-        state->baseline_pose.nose_to_shoulder_dy = config->base_neck_dy;
+        state->has_baseline=posture.has_baseline;
+        state->baseline_pose.shoulder_width_px=posture.base_shoulder_width;
+        state->baseline_pose.nose_to_shoulder_dy=posture.base_neck_dy;
         ReleaseSRWLockExclusive(&state->calib_lock);
-    }
-
-    float keypoints[EG_INFERENCE_KEYPOINTS][3] = {};
-    AppState previousState = AppState::NORMAL_WORK;
-    ULONGLONG lastStateSaveTick = GetTickCount64();
-    static const int kKeypointIndices[7] = {0, 3, 4, 5, 6, 9, 10};
-    const ULONGLONG kStateSaveIntervalMs = 30000;
-
-    const auto saveFatigueState = [&]() {
-        (void)FatigueState_Save(FatigueFSM_GetScore(&fsm));
+        if(g_hwnd) PostMessageW(g_hwnd,kStatusMessage,0,0);
     };
-
-    int currentIntervalSec = config->sample_interval_sec > 0
-                                 ? config->sample_interval_sec
-                                 : EG_SAMPLE_DEFAULT_INTERVAL_SEC;
-    state->telemetry.sample_interval_sec = currentIntervalSec;
-    ULONGLONG lastFrameTickMs = 0;  // 上一帧证据的抓拍时刻，用于计算实际 dt
-
-    const auto waitNextCycle = [&](ULONGLONG cycleStartTick) -> bool {
-        const ULONGLONG elapsed = GetTickCount64() - cycleStartTick;
-        const ULONGLONG targetMs = static_cast<ULONGLONG>(currentIntervalSec) * 1000ULL;
-        DWORD waitMs = 100;
-        if (targetMs > elapsed) {
-            const ULONGLONG remain = targetMs - elapsed;
-            waitMs = static_cast<DWORD>(remain > 60000ULL ? 60000ULL : remain);
-        }
-        return WaitForSingleObject(g_stopEvent, waitMs) != WAIT_OBJECT_0;
+    const auto invalidate = [&]() {
+        FatigueFSM_InvalidateObservation(&fsm);
+        Posture_ClearTransient(&posture);
+        state->posture_reminder_until_ms.store(0);
+        lastFrameTick=0;
     };
-
-    while (state->is_running.load()) {
-        // 暂停/锁屏/挂起：不采样、不变状态，短轮询以便尽快恢复。
-        if (Tray_IsUserPaused() || Tray_IsSystemSuspended() ||
-            state->current_state.load() == AppState::PAUSED_SYSTEM) {
-            lastFrameTickMs = 0;  // 恢复后首帧 dt 按基准周期处理，不补偿暂停时长
-            if (WaitForSingleObject(g_stopEvent, 500) == WAIT_OBJECT_0) {
-                break;
-            }
+    publish();
+    state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
+    while(state->is_running.load()) {
+        if(Tray_IsUserPaused() || Tray_IsSystemSuspended()) {
+            invalidate();
+            if(calibration.active()) { calibration.cancel(); state->calib_status.store(3); }
+            if(WaitForSingleObject(g_stopEvent,200)==WAIT_OBJECT_0) break;
             continue;
         }
-
-        const ULONGLONG cycleStart = GetTickCount64();
-        if ((cycleStart - lastStateSaveTick) >= kStateSaveIntervalMs) {
-            saveFatigueState();
-            (void)WorkStats_Save(&stats);
-            lastStateSaveTick = cycleStart;
+        const ULONGLONG cycleStart=GetTickCount64();
+        if(state->reset_request.exchange(false)) {
+            FatigueFSM_Reset(&fsm); Posture_Reset(&posture); postureReminder.reset();
+            WorkStats_OnReset(&stats); lastFrameTick=0;
+            state->posture_reminder_until_ms.store(0);
+            FatigueState_Save(0.0f);
         }
-        const uint32_t today = WorkStats_LocalDayKey();
-        if (today != 0 && WorkStats_RollDay(&stats, today)) {
-            LOG_INFO(L"Work stats: rolled to new day %u", today);
-            (void)WorkStats_Save(&stats);
-            publishStats();
+        if(state->calibrate_request.exchange(false)) {
+            calibration.start(cycleStart);
+            state->calib_status.store(1);
+            LOG_INFO(L"Calibration session started");
         }
-
-        CaptureTransform transform = {};
-        CaptureFrame capture_frames[2] = {};
-        capture_frames[0].rgb192 = g_frame_pair[0];
-        capture_frames[1].rgb192 = g_frame_pair[1];
-        const double captureStart = SteadyNowMs();
-        const CaptureStatus capture = Camera_CapturePair192(
-            &capture_frames[0], &capture_frames[1], &transform, EG_SAMPLE_PAIR_HOLD_MS);
-        const float captureMs = static_cast<float>(SteadyNowMs() - captureStart);
-
-        if (capture != CaptureStatus::SUCCESS) {
-            SecureZeroMemory(g_frame_pair, sizeof(g_frame_pair));
-
-            if (state->reset_request.exchange(false)) {
-                FatigueFSM_Reset(&fsm);
-                Posture_Reset(&postureAnalyzer);
-                WorkStats_OnReset(&stats);
-                LOG_INFO(L"Work load reset by user");
-                saveFatigueState();
-            }
-            if (state->calibrate_request.exchange(false)) {
+        if(WorkStats_RollDay(&stats,WorkStats_LocalDayKey())) WorkStats_Save(&stats);
+        if(cycleStart-lastSaveTick>=30000) {
+            FatigueState_Save(FatigueFSM_GetScore(&fsm)); WorkStats_Save(&stats);
+            lastSaveTick=cycleStart;
+        }
+        CaptureTransform transform{};
+        CaptureFrame frame{};
+        frame.rgb192=g_frame_rgb;
+        const double captureStart=SteadyNowMs();
+        const CaptureStatus capture=Camera_Capture(&frame,&transform,g_stopEvent);
+        const float captureMs=static_cast<float>(SteadyNowMs()-captureStart);
+        if(!state->is_running.load() || capture==CaptureStatus::CANCELLED) break;
+        if(Tray_IsUserPaused() || Tray_IsSystemSuspended()) {
+            SecureZeroMemory(g_frame_rgb,sizeof(g_frame_rgb));
+            invalidate();
+            continue;
+        }
+        float keypoints[EG_INFERENCE_KEYPOINTS][3]{};
+        float inferenceMs=0.0f;
+        bool inferred=false;
+        if(capture==CaptureStatus::SUCCESS) {
+            PresenceDump_SaveFrame(g_frame_rgb);
+            const double start=SteadyNowMs();
+            inferred=Inference_Run(g_frame_rgb,keypoints,nullptr);
+            inferenceMs=static_cast<float>(SteadyNowMs()-start);
+        }
+        if(capture!=CaptureStatus::SUCCESS || !inferred) {
+            invalidate();
+            state->current_state.store(capture==CaptureStatus::DEVICE_BUSY ? AppState::PAUSED_MEETING : AppState::UNKNOWN);
+            state->runtime_status.store(static_cast<uint8_t>(capture==CaptureStatus::DEVICE_BUSY ?
+                RuntimeStatus::RUNNING : capture!=CaptureStatus::SUCCESS ? RuntimeStatus::CAMERA_ERROR : RuntimeStatus::INFERENCE_ERROR));
+            SetLastErrorTelemetry(state,ERROR_GEN_FAILURE,capture!=CaptureStatus::SUCCESS ? L"Camera capture unavailable" : L"Inference failed");
+            AcquireSRWLockExclusive(&state->telemetry_lock);
+            state->telemetry.preview_valid=false;
+            state->telemetry.camera_status=static_cast<int>(capture);
+            state->telemetry.capture_ms=captureMs;
+            state->telemetry.pose_usable=false;
+            ReleaseSRWLockExclusive(&state->telemetry_lock);
+            float w=0,d=0;
+            if(calibration.update(GetTickCount64(),nullptr,&w,&d)==CalibrationSession::Result::Failed)
                 state->calib_status.store(3);
-                LOG_WARN(L"Calibration failed: camera capture unsuccessful (status=%d)", (int)capture);
-            }
-
-            AcquireSRWLockExclusive(&state->telemetry_lock);
-            state->telemetry.camera_status = static_cast<int>(capture);
-            state->telemetry.capture_ms = captureMs;
-            state->telemetry.last_sample_tick_ms = GetTickCount64();
-            ReleaseSRWLockExclusive(&state->telemetry_lock);
-
-            if (capture == CaptureStatus::DEVICE_BUSY) {
-                state->current_state.store(AppState::PAUSED_MEETING);
-                state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
-            } else {
-                state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::CAMERA_ERROR));
-                SetLastErrorTelemetry(state, ERROR_NOT_FOUND, L"Camera capture failed");
-            }
-            if (g_hwnd != nullptr) {
-                (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
-            }
-            if (!waitNextCycle(cycleStart)) {
-                break;
-            }
-            continue;
-        }
-
-        // 一次设备会话抓拍两帧（间隔 EG_SAMPLE_PAIR_HOLD_MS）。两帧作为
-        // “连续两次证据”直接送入状态机确认，不需要两次重新打开摄像头。
-        for (int frameIndex = 0; frameIndex < 2; ++frameIndex) {
-            CaptureFrame& frame = capture_frames[frameIndex];
-            uint8_t* frame_rgb = g_frame_pair[frameIndex];
-            const float averageLuma = frame.avg_luma;
-            const ULONGLONG frameTickMs = frame.tick_ms;
-
-            SecureZeroMemory(keypoints, sizeof(keypoints));
-            const double inferenceStart = SteadyNowMs();
-            // 调试留证（DEBUG/TRACE 级别）：在推理前保存实际用于判定的画面，
-            // 便于事后分析误判样本的关键点/亮度/画面特征。
-            const wchar_t* dumpedName = PresenceDump_SaveFrame(frame_rgb);
-            const bool inferred = Inference_Run(frame_rgb, keypoints, nullptr);
-            const float inferenceMs = static_cast<float>(SteadyNowMs() - inferenceStart);
-            if (inferred) {
-                AcquireSRWLockExclusive(&state->telemetry_lock);
-                Telemetry& preview = state->telemetry;
-                preview.preview_valid = true;
-                memcpy(preview.preview_frame, frame_rgb, 192 * 192 * 3);
-                for (int k = 0; k < EG_INFERENCE_KEYPOINTS; ++k) {
-                    preview.preview_keypoints[k].x = keypoints[k][1];
-                    preview.preview_keypoints[k].y = keypoints[k][0];
-                    preview.preview_keypoints[k].score = keypoints[k][2];
-                }
-                ReleaseSRWLockExclusive(&state->telemetry_lock);
-            }
-            SecureZeroMemory(frame_rgb, 192 * 192 * 3);
-
-            if (!inferred) {
-                if (state->reset_request.exchange(false)) {
-                    FatigueFSM_Reset(&fsm);
-                    Posture_Reset(&postureAnalyzer);
-                    WorkStats_OnReset(&stats);
-                    LOG_INFO(L"Work load reset by user");
-                    saveFatigueState();
-                }
-                if (state->calibrate_request.exchange(false)) {
-                    state->calib_status.store(3);
-                    LOG_WARN(L"Calibration failed: inference run failed");
-                }
-                state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::INFERENCE_ERROR));
-                SetLastErrorTelemetry(state, ERROR_GEN_FAILURE, L"Inference run failed");
-                AcquireSRWLockExclusive(&state->telemetry_lock);
-                state->telemetry.camera_status = static_cast<int>(capture);
-                state->telemetry.capture_ms = captureMs;
-                state->telemetry.inference_ms = inferenceMs;
-                state->telemetry.last_sample_tick_ms = GetTickCount64();
-                ReleaseSRWLockExclusive(&state->telemetry_lock);
-                if (g_hwnd != nullptr) {
-                    (void)PostMessageW(g_hwnd, kStatusMessage, 0, 0);
-                }
-                continue;
-            }
-
+        } else {
             state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::RUNNING));
-
-            // 将 letterbox 输入空间中的关键点映射回原始画面归一化坐标
-            if (transform.content_width > 0 && transform.content_height > 0) {
-                for (int k = 0; k < EG_INFERENCE_KEYPOINTS; ++k) {
-                    const float px = keypoints[k][1] * 192.0f;
-                    const float py = keypoints[k][0] * 192.0f;
-                    float nx = (px - static_cast<float>(transform.content_x)) /
-                               static_cast<float>(transform.content_width);
-                    float ny = (py - static_cast<float>(transform.content_y)) /
-                               static_cast<float>(transform.content_height);
-                    nx = nx < 0.0f ? 0.0f : (nx > 1.0f ? 1.0f : nx);
-                    ny = ny < 0.0f ? 0.0f : (ny > 1.0f ? 1.0f : ny);
-                    keypoints[k][1] = nx;
-                    keypoints[k][0] = ny;
-                }
-            }
-
-            float displayKeypoints[7][3] = {};
-            for (int i = 0; i < 7; ++i) {
-                const int k = kKeypointIndices[i];
-                displayKeypoints[i][0] = keypoints[k][1];
-                displayKeypoints[i][1] = keypoints[k][0];
-                displayKeypoints[i][2] = keypoints[k][2];
-            }
-
-            PoseDescriptor pose = {};
-            Posture_ComputeDescriptor(keypoints, &pose);
-            PresenceResult presence = Presence_Evaluate(keypoints);
-            SecureZeroMemory(keypoints, sizeof(keypoints));
-            const bool poseUsable = Posture_IsUsable(&pose);
-            // 画面异常（过曝/全黑）时不能当作“不在位证据”：按中间区间处理，
-            // 保持原状态（避免过曝瞬态误触发离席恢复）。
-            const bool lowLight = averageLuma < EG_PRESENCE_MIN_SAMPLE_LUMA ||
-                                  averageLuma > EG_PRESENCE_MAX_SAMPLE_LUMA;
-            if (lowLight) {
-                presence.evidence = PRESENCE_EVIDENCE_NONE;
-            }
-
-            // dt 使用两帧的真实抓拍时间差（约 EG_SAMPLE_PAIR_HOLD_MS），
-            // 暂停恢复后首帧使用当前周期，不补偿暂停时长。
-            float dtSec = static_cast<float>(currentIntervalSec);
-            if (lastFrameTickMs != 0 && frameTickMs > lastFrameTickMs) {
-                const double elapsedSec =
-                    static_cast<double>(frameTickMs - lastFrameTickMs) / 1000.0;
-                const double maxDt = static_cast<double>(currentIntervalSec) + 5.0;
-                dtSec = static_cast<float>(std::clamp(elapsedSec, 0.5, maxDt));
-            }
-            lastFrameTickMs = frameTickMs;
-
-            if (state->reset_request.exchange(false)) {
-                FatigueFSM_Reset(&fsm);
-                Posture_Reset(&postureAnalyzer);
-                WorkStats_OnReset(&stats);
-                LOG_INFO(L"Work load reset by user");
-                saveFatigueState();
-            }
-            if (state->calibrate_request.exchange(false)) {
-                // 多帧统计校准：只接受持续稳定且通过姿态质量门控的样本。
-                if (poseUsable) {
-                    CalibrationAccumulator_Add(&calibration, pose);
-                    if (CalibrationAccumulator_IsConsistent(&calibration) &&
-                        calibration.frames >= kCalibrationMinFrames) {
-                        float shoulderBaseline = 0.0f;
-                        float neckBaseline = 0.0f;
-                        CalibrationAccumulator_Mean(&calibration, &shoulderBaseline, &neckBaseline);
-                        Posture_SetBaseline(&postureAnalyzer, shoulderBaseline, neckBaseline);
-                        const bool saved = Config_WriteBaseline(shoulderBaseline, neckBaseline);
-                        state->calib_status.store(saved ? 2 : 4);
-                        AcquireSRWLockExclusive(&state->calib_lock);
-                        state->has_baseline = true;
-                        state->baseline_pose.shoulder_width_px = shoulderBaseline;
-                        state->baseline_pose.nose_to_shoulder_dy = neckBaseline;
-                        ReleaseSRWLockExclusive(&state->calib_lock);
-                        if (saved) {
-                            LOG_INFO(L"Calibration baseline saved: shoulder=%.4f neck=%.4f frames=%d",
-                                     shoulderBaseline, neckBaseline, calibration.frames);
-                        } else {
-                            LOG_ERROR(L"Calibration baseline computed but config save failed");
-                        }
-                        CalibrationAccumulator_Reset(&calibration);
-                    } else if (calibration.frames >= kCalibrationMaxFrames) {
-                        state->calib_status.store(3);
-                        LOG_WARN(L"Calibration failed: unstable samples (frames=%d)",
-                                 calibration.frames);
-                        CalibrationAccumulator_Reset(&calibration);
-                    }
-                } else if (presence.evidence == PRESENCE_EVIDENCE_PRESENT) {
-                    // 人在位但姿态暂不可用：保留已收集的稳定样本，等待下一帧。
-                } else {
-                    state->calib_status.store(3);
-                    LOG_WARN(L"Calibration failed: no present person (evidence=%d luma=%.1f)",
-                             (int)presence.evidence, averageLuma);
-                    CalibrationAccumulator_Reset(&calibration);
-                }
-            }
-
-            PostureFlags postureFlags = {};
-            const bool postureAvailable = poseUsable;
-            if (postureAvailable) {
-                Posture_Analyze(&postureAnalyzer, &pose, &postureFlags);
-            } else {
-                Posture_ClearTransient(&postureAnalyzer);
-                postureFlags = postureAnalyzer.last_flags;
-            }
-
-            FsmState fsmState = FSM_NORMAL_WORK;
-            (void)FatigueFSM_Update(&fsm, presence.evidence,
-                                    postureAvailable ? &postureFlags : nullptr, dtSec, &fsmState);
-            const PresenceState confirmedPresence = FatigueFSM_GetPresence(&fsm);
-            if (confirmedPresence == PRESENCE_PRESENT && postureAvailable) {
-                postureAnalyzer.last_flags = postureFlags;
-            }
-            state->current_state.store(static_cast<AppState>(fsmState));
-
-            const float score = FatigueFSM_GetScore(&fsm);
-            state->fatigue_score.store(score);
-            state->reminder_active.store(fsm.load.reminder_active);
-            const bool reminderFired = fsm.load.reminder_fired;
-            const bool poorPosture = postureAvailable && Posture_IsAnyFlag(&postureFlags);
-            WorkStats_OnSample(&stats, dtSec, confirmedPresence, poorPosture, score, reminderFired);
-            if (reminderFired) {
-                LOG_INFO(L"Reminder triggered (count today=%u)", stats.reminder_count);
-            }
-            (void)WorkStats_Save(&stats);
-            publishStats();
-
-            {
-                AcquireSRWLockExclusive(&state->telemetry_lock);
-                Telemetry& t = state->telemetry;
-                t.camera_status = static_cast<int>(capture);
-                t.avg_luma = averageLuma;
-                t.capture_ms = captureMs;
-                t.inference_ms = inferenceMs;
-                t.shoulder_width = pose.shoulder_width;
-                t.neck_dy = pose.neck_dy;
-                t.center_x = pose.center_x;
-                t.center_y = pose.center_y;
-                t.avg_confidence = pose.avg_confidence;
-                t.present = confirmedPresence == PRESENCE_PRESENT;
-                t.presence_state = static_cast<int>(confirmedPresence);
-                t.presence_confidence = presence.confidence;
-                t.pose_usable = poseUsable;
-                t.leaning = postureFlags.leaning;
-                t.head_down = postureFlags.head_down;
-                t.static_posture = postureFlags.static_posture;
-                t.low_light = lowLight;
-                for (int i = 0; i < 7; ++i) {
-                    t.keypoints[i].x = displayKeypoints[i][0];
-                    t.keypoints[i].y = displayKeypoints[i][1];
-                    t.keypoints[i].score = displayKeypoints[i][2];
-                }
-                t.last_sample_tick_ms = GetTickCount64();
-                ReleaseSRWLockExclusive(&state->telemetry_lock);
-            }
-
-            const AppState currentAppState = state->current_state.load();
-            if (currentAppState != previousState) {
-                LOG_INFO(L"State transition: %d -> %d (score=%.1f)", (int)previousState,
-                         (int)currentAppState, score);
-                previousState = currentAppState;
-            }
-
-            LOG_INFO(L"采样完成：感知 %ls，状态 %ls，工作负荷 %.1f，置信度 %.2f，采集 %.1f ms，推理 %.1f ms",
-                     PresenceText(confirmedPresence), AppStateText(currentAppState), score,
-                     pose.avg_confidence, captureMs, inferenceMs);
-
-            LOG_DEBUG(L"Sample: frame=%d/2 dt=%.1f state=%d presence=%ls evidence=%ls P=%.3f geom=%d "
-                      L"load=%.1f luma=%.1f conf=%.2f usable=%d W=%.3f D=%.3f "
-                      L"flags(L=%d H=%d S=%d) capMs=%.1f infMs=%.1f dump=%ls "
-                      L"kp(nose=%.2f Lear=%.2f Rear=%.2f Lsh=%.2f Rsh=%.2f Lwr=%.2f Rwr=%.2f) "
-                      L"kpxy(nose=%.3f/%.3f Lear=%.3f/%.3f Rear=%.3f/%.3f "
-                      L"Lsh=%.3f/%.3f Rsh=%.3f/%.3f)",
-
-                      frameIndex + 1, dtSec,
-                      (int)fsmState, PresenceText(confirmedPresence),
-                      EvidenceText(presence.evidence),
-                      presence.confidence, presence.geometry_ok ? 1 : 0,
-                      score, averageLuma,
-                      pose.avg_confidence, poseUsable ? 1 : 0, pose.shoulder_width, pose.neck_dy,
-                      postureFlags.leaning ? 1 : 0, postureFlags.head_down ? 1 : 0,
-                      postureFlags.static_posture ? 1 : 0, captureMs, inferenceMs,
-                      dumpedName != nullptr ? dumpedName : L"-",
-                      displayKeypoints[0][2], displayKeypoints[1][2], displayKeypoints[2][2],
-                      displayKeypoints[3][2], displayKeypoints[4][2],
-                      displayKeypoints[5][2], displayKeypoints[6][2],
-                      displayKeypoints[0][1], displayKeypoints[0][0],
-                      displayKeypoints[1][1], displayKeypoints[1][0],
-                      displayKeypoints[2][1], displayKeypoints[2][0],
-                      displayKeypoints[3][1], displayKeypoints[3][0],
-                      displayKeypoints[4][1], displayKeypoints[4][0]);
-            if (g_hwnd != nullptr) {
-                (void)PostMessageW(g_hwnd, kStatusMessage, 0,
-                                   static_cast<LPARAM>(currentAppState));
-            }
-        }
-
-        // 自适应采样周期：已确认离位或长时间无键鼠输入时降低采样频率，
-        // 减少无意义的相机开启（在岗仍按基础周期 EG_SAMPLE_DEFAULT_INTERVAL_SEC）。
-        const PresenceState confirmedNow = FatigueFSM_GetPresence(&fsm);
-        currentIntervalSec = SamplePolicy_NextIntervalSec(
-            config->sample_interval_sec, confirmedNow, GetInputIdleMs());
-        {
+            SetLastErrorTelemetry(state,0,L"");
             AcquireSRWLockExclusive(&state->telemetry_lock);
-            state->telemetry.sample_interval_sec = currentIntervalSec;
+            state->telemetry.preview_valid=true;
+            memcpy(state->telemetry.preview_frame,g_frame_rgb,sizeof(g_frame_rgb));
+            for(int k=0;k<EG_INFERENCE_KEYPOINTS;++k)
+                state->telemetry.preview_keypoints[k]={keypoints[k][1],keypoints[k][0],keypoints[k][2]};
             ReleaseSRWLockExclusive(&state->telemetry_lock);
+            const bool geometryValid=Camera_NormalizeKeypoints(keypoints,transform);
+            const bool imageUsable=Presence_ImageUsable(frame.avg_luma);
+            PresenceResult presence=Presence_Evaluate(keypoints);
+            if(!geometryValid || !imageUsable) presence.evidence=PRESENCE_EVIDENCE_NONE;
+            PoseDescriptor pose{};
+            Posture_ComputeDescriptor(keypoints,&pose);
+            const bool poseUsable=geometryValid && imageUsable && Posture_IsUsable(&pose);
+            const float aspect=transform.src_height>0 ? static_cast<float>(transform.src_width)/transform.src_height : 1.0f;
+            if(posture.has_baseline && std::fabs(aspect/baselineAspect-1.0f)>0.01f) {
+                Posture_Init(&posture);
+                state->calib_status.store(0);
+                LOG_INFO(L"Camera aspect changed; recalibration required");
+            }
+            const float dt=lastFrameTick && frame.tick_ms>lastFrameTick ?
+                static_cast<float>(frame.tick_ms-lastFrameTick)/1000.0f : 0.0f;
+            lastFrameTick=frame.tick_ms;
+            float width=0,depth=0;
+            const auto calibrationResult=calibration.update(frame.tick_ms,
+                presence.evidence==PRESENCE_EVIDENCE_PRESENT && poseUsable ? &pose : nullptr,&width,&depth);
+            if(calibrationResult==CalibrationSession::Result::Ready) {
+                const bool saved=Config_WriteBaseline(width,depth,aspect);
+                if(saved) {
+                    Posture_SetBaseline(&posture,width,depth);
+                    baselineAspect=aspect; postureReminder.reset();
+                    LOG_INFO(L"Calibration completed: width=%.4f depth=%.4f aspect=%.3f",width,depth,aspect);
+                }
+                state->calib_status.store(saved?2:4);
+            } else if(calibrationResult==CalibrationSession::Result::Failed) {
+                state->calib_status.store(3);
+                LOG_WARN(L"Calibration timed out without stable usable samples");
+            }
+            PostureFlags flags{};
+            if(poseUsable && presence.evidence==PRESENCE_EVIDENCE_PRESENT)
+                Posture_Analyze(&posture,&pose,dt,&flags);
+            else Posture_ClearTransient(&posture);
+            FsmState fsmState=FSM_UNKNOWN;
+            FatigueFSM_Update(&fsm,presence.evidence,poseUsable?&flags:nullptr,dt,&fsmState);
+            state->current_state.store(static_cast<AppState>(fsmState));
+            WorkStats_OnSample(&stats,fsm.interval_sec,fsm.interval_presence,
+                Posture_IsPoor(&flags),FatigueFSM_GetScore(&fsm),fsm.load.reminder_fired);
+            if(fsm.load.reminder_fired) {
+                WorkStats_Save(&stats); FatigueState_Save(FatigueFSM_GetScore(&fsm));
+                LOG_INFO(L"Work reminder triggered");
+            }
+            if(postureReminder.update(frame.tick_ms,dt,
+                fsm.interval_presence==PRESENCE_PRESENT && poseUsable,flags)) {
+                state->posture_reminder_until_ms.store(GetTickCount64()+6000);
+                LOG_INFO(L"Posture/activity reminder triggered (lean=%d down=%d static=%d)",
+                         flags.leaning,flags.head_down,flags.static_posture);
+            }
+            if(fsm.presence!=PRESENCE_PRESENT) state->posture_reminder_until_ms.store(0);
+            AcquireSRWLockExclusive(&state->telemetry_lock);
+            Telemetry& t=state->telemetry;
+            t.camera_status=static_cast<int>(capture); t.avg_luma=frame.avg_luma;
+            t.capture_ms=captureMs; t.inference_ms=inferenceMs;
+            t.shoulder_width=pose.shoulder_width; t.neck_dy=pose.neck_dy;
+            t.center_x=pose.center_x; t.center_y=pose.center_y; t.avg_confidence=pose.avg_confidence;
+            t.presence_confidence=presence.confidence; t.pose_usable=poseUsable;
+            t.leaning=flags.leaning; t.head_down=flags.head_down; t.static_posture=flags.static_posture;
+            t.low_light=!imageUsable; t.last_sample_tick_ms=frame.tick_ms;
+            const int indices[7]={0,3,4,5,6,9,10};
+            for(int i=0;i<7;++i) {
+                const int k=indices[i];
+                t.keypoints[i]={keypoints[k][1],keypoints[k][0],keypoints[k][2]};
+            }
+            ReleaseSRWLockExclusive(&state->telemetry_lock);
+            LOG_INFO(L"Sample: presence=%ls evidence=%ls P=%.3f geometry=%d usable=%d dt=%.2f accounted=%d load=%.2f flags=%d/%d/%d cap=%.1fms infer=%.1fms",
+                PresenceText(fsm.presence),EvidenceText(presence.evidence),presence.confidence,presence.geometry_ok,
+                poseUsable,dt,static_cast<int>(fsm.interval_presence),FatigueFSM_GetScore(&fsm),
+                flags.leaning,flags.head_down,flags.static_posture,captureMs,inferenceMs);
         }
-        if (!waitNextCycle(cycleStart)) {
-            break;
+        SecureZeroMemory(g_frame_rgb,sizeof(g_frame_rgb));
+        SecureZeroMemory(keypoints,sizeof(keypoints));
+        intervalSec=calibration.active()?1:SamplePolicy_NextIntervalSec(
+            config->sample_interval_sec,fsm.presence,GetInputIdleMs());
+        publish();
+        const DWORD inputTick=GetTickCount()-GetInputIdleMs();
+        while(state->is_running.load() && GetTickCount64()-cycleStart<static_cast<ULONGLONG>(intervalSec)*1000) {
+            if(WaitForSingleObject(g_stopEvent,200)==WAIT_OBJECT_0) break;
+            if(state->calibrate_request.load() || state->reset_request.load() ||
+               Tray_IsUserPaused() || Tray_IsSystemSuspended()) break;
+            if(intervalSec>config->sample_interval_sec &&
+               GetTickCount()-GetInputIdleMs()!=inputTick) break;
         }
     }
-
-    saveFatigueState();
-    (void)WorkStats_Save(&stats);
-    Inference_Shutdown();
-    Camera_ShutdownSubsystem();
+    FatigueState_Save(FatigueFSM_GetScore(&fsm)); WorkStats_Save(&stats);
+    SecureZeroMemory(g_frame_rgb,sizeof(g_frame_rgb));
+    Inference_Shutdown(); Camera_ShutdownSubsystem();
     state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::STOPPED));
     LOG_INFO(L"Worker thread stopped");
     return 0;
@@ -657,7 +382,11 @@ void UpdateOverlayFrame()
 
     // 提醒带迟滞：由 WorkLoadEngine 的 reminder_active 决定触发/解除，
     // 不因每次采样重新计算，也不因离席恢复中短暂停顿而闪灭。
-    const bool wantReminder = reminderActive && !awayResting && !userPaused && !systemSuspended;
+    const bool postureReminder = g_state.posture_reminder_until_ms.load() > GetTickCount64();
+    const bool observedPresent = currentAppState == AppState::NORMAL_WORK ||
+        currentAppState == AppState::SLOUCHING || currentAppState == AppState::LOW_ACTIVITY;
+    const bool wantReminder = (reminderActive || postureReminder) && observedPresent &&
+                              !awayResting && !userPaused && !systemSuspended;
     const float scoreForGlow = score < 100.0f ? 100.0f : score;
 
     // Only query when hidden: once our fullscreen layered windows are visible,

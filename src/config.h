@@ -20,6 +20,7 @@ typedef struct EdgeGlowConfig {
     bool  has_baseline;
     float base_shoulder_width;
     float base_neck_dy;
+    float base_aspect_ratio;
 } EdgeGlowConfig;
 
 // 定位配置文件（优先可执行文件同级目录，写入失败时回退到 %LOCALAPPDATA%\EdgeGlow）并加载。
@@ -35,7 +36,7 @@ const wchar_t* Config_GetIniPath(void);
 bool Config_WriteAll(void);
 
 // 写回坐姿校准基准；全部写入成功后才更新内存状态并返回 true。
-bool Config_WriteBaseline(float shoulder_width, float neck_dy);
+bool Config_WriteBaseline(float shoulder_width, float neck_dy, float aspect_ratio);
 
 // 持久化日志级别。
 bool Config_SaveLogLevel(int log_level);

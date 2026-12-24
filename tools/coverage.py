@@ -9,6 +9,9 @@ import sys
 from pathlib import Path
 
 SOURCE_FILES = [
+    "src/presence.c",
+    "src/posture.c",
+    "src/work_stats.c",
     "src/fatigue_fsm.c",
     "src/video_convert.cpp",
     "src/overlay_math.cpp",

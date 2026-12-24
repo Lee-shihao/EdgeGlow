@@ -3,6 +3,7 @@
 #include "logger/logger.h"
 
 #include <cstring>
+#include <cmath>
 #include <vector>
 
 #ifdef ENABLE_ONNX_MOCK
@@ -293,7 +294,7 @@ bool ValidateOutput(const std::vector<int64_t>& dims)
         }
         elements *= static_cast<size_t>(dim);
     }
-    if (elements < kOutputFloats) {
+    if (elements != kOutputFloats) {
         LOG_ERROR(L"Inference output too small: %llu floats, expected at least %llu",
                   (unsigned long long)elements, (unsigned long long)kOutputFloats);
         return false;
@@ -514,6 +515,9 @@ bool Inference_Run(const uint8_t* rgb192,
                      L"GetTensorMutableData") && raw != nullptr) {
             // MoveNet 输出布局为 [y, x, score]，坐标归一化到 [0,1]。
             std::memcpy(out_keypoints, raw, kOutputFloats * sizeof(float));
+            for (size_t i = 0; i < kOutputFloats; ++i) {
+                if (!std::isfinite(raw[i])) { ok = false; break; }
+            }
             if (out_avg_confidence != nullptr) {
                 float sum = 0.0f;
                 for (int i = 0; i < EG_INFERENCE_KEYPOINTS; ++i) {

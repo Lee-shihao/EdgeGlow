@@ -34,6 +34,65 @@ void SafeRelease(T** ppT) {
     }
 }
 
+// 只允许一个在途读取。回调持有自身引用，超时退出后不会访问栈上状态。
+class ReaderCallback final : public IMFSourceReaderCallback {
+public:
+    ReaderCallback() : event_(CreateEventW(nullptr, TRUE, FALSE, nullptr)) {}
+    ~ReaderCallback() { SafeRelease(&sample_); if (event_) CloseHandle(event_); }
+    STDMETHODIMP QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == IID_IUnknown || iid == __uuidof(IMFSourceReaderCallback)) {
+            *out = static_cast<IMFSourceReaderCallback*>(this); AddRef(); return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        const ULONG refs = InterlockedDecrement(&refs_);
+        if (!refs) delete this;
+        return refs;
+    }
+    STDMETHODIMP OnReadSample(HRESULT hr, DWORD, DWORD flags, LONGLONG ts, IMFSample* sample) override {
+        AcquireSRWLockExclusive(&lock_);
+        SafeRelease(&sample_);
+        sample_ = sample;
+        if (sample_) sample_->AddRef();
+        hr_ = hr; flags_ = flags; timestamp_ = ts;
+        SetEvent(event_);
+        ReleaseSRWLockExclusive(&lock_);
+        return S_OK;
+    }
+    STDMETHODIMP OnEvent(DWORD, IMFMediaEvent*) override { return S_OK; }
+    STDMETHODIMP OnFlush(DWORD) override { return S_OK; }
+    HRESULT Read(IMFSourceReader* reader, HANDLE cancel, DWORD timeout,
+                 DWORD* flags, LONGLONG* timestamp, IMFSample** sample) {
+        if (!event_) return E_OUTOFMEMORY;
+        ResetEvent(event_);
+        const HRESULT hr = reader->ReadSample(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0,
+                                              nullptr, nullptr, nullptr, nullptr);
+        if (FAILED(hr)) return hr;
+        HANDLE waits[2] = {event_, cancel};
+        const DWORD result = WaitForMultipleObjects(cancel ? 2 : 1, waits, FALSE, timeout);
+        if (cancel && result == WAIT_OBJECT_0 + 1) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (result != WAIT_OBJECT_0) return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
+        AcquireSRWLockExclusive(&lock_);
+        const HRESULT status = hr_;
+        *flags = flags_; *timestamp = timestamp_;
+        *sample = sample_; sample_ = nullptr;
+        ReleaseSRWLockExclusive(&lock_);
+        return status;
+    }
+private:
+    volatile LONG refs_ = 1;
+    HANDLE event_;
+    SRWLOCK lock_ = SRWLOCK_INIT;
+    IMFSample* sample_ = nullptr;
+    HRESULT hr_ = S_OK;
+    DWORD flags_ = 0;
+    LONGLONG timestamp_ = 0;
+};
+
 // 隐私安全：任何退出路径（含 goto cleanup）都擦除原始帧缓冲。
 struct SecureFrameBuffer {
     std::vector<uint8_t> data;
@@ -92,7 +151,7 @@ namespace {
 // 一次设备会话抓拍 frame_count 帧（1 或 2）：
 // 打开设备 -> 预热至 AE/AWB 收敛 -> 第 1 帧 -> 保持会话 hold_ms -> 第 2 帧 -> 关闭。
 CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hold_ms,
-                             CaptureTransform* out_transform)
+                             CaptureTransform* out_transform, HANDLE cancel_event = nullptr)
 {
     const auto start_time = std::chrono::steady_clock::now();
 
@@ -114,8 +173,13 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
     VideoPixelFormat format = VideoPixelFormat::Unknown;
     GUID subtype = {};
     bool negotiated = false;
+    ReaderCallback* callback = new ReaderCallback();
 
     CaptureStatus result = CaptureStatus::CAPTURE_FAILED;
+    if (cancel_event && WaitForSingleObject(cancel_event, 0) == WAIT_OBJECT_0) {
+        SafeRelease(&callback);
+        return CaptureStatus::CANCELLED;
+    }
 
     // 1. 枚举视频采集设备
     stage = L"enum devices";
@@ -143,17 +207,19 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
     hr = ppDevices[0]->ActivateObject(IID_PPV_ARGS(&pSource));
     if (FAILED(hr)) {
         last_hr = hr;
-        result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED)
+        result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED || hr == MF_E_HW_MFT_FAILED_START_STREAMING)
                  ? CaptureStatus::DEVICE_BUSY : CaptureStatus::CAPTURE_FAILED;
         goto cleanup;
     }
 
     // 3. 创建 SourceReader 并尝试开启硬件/SIMD 色彩转换（输出 RGB24）
     stage = L"create source reader";
-    hr = MFCreateAttributes(&pReaderConfig, 1);
+    hr = MFCreateAttributes(&pReaderConfig, 2);
     if (SUCCEEDED(hr)) {
         (void)pReaderConfig->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE);
+        hr = pReaderConfig->SetUnknown(MF_SOURCE_READER_ASYNC_CALLBACK, callback);
     }
+    if (FAILED(hr)) { last_hr = hr; goto cleanup; }
 
     hr = MFCreateSourceReaderFromMediaSource(pSource, pReaderConfig, &pReader);
     if (FAILED(hr)) {
@@ -221,7 +287,7 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
         if (FAILED(hr)) {
             g_rgb24Unavailable = false;
             last_hr = hr;
-            result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED)
+            result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED || hr == MF_E_HW_MFT_FAILED_START_STREAMING)
                      ? CaptureStatus::DEVICE_BUSY : CaptureStatus::CAPTURE_FAILED;
             goto cleanup;
         }
@@ -276,8 +342,8 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
     //    到上限仍过曝则直接交帧。
     {
     stage = L"read frames";
-    const DWORD captureOpenTick = GetTickCount64();
-    DWORD warmupStart = captureOpenTick;   // 首帧到达后才重置为真实起点
+    const ULONGLONG captureOpenTick = GetTickCount64();
+    ULONGLONG warmupStart = captureOpenTick;
     bool firstFrameSeen = false;
     int frameIdx = 0;
     int stableStreak = 0;
@@ -290,6 +356,9 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
     std::vector<uint8_t>& topDownRgb = frameBuffer.data;
 
     for (;;) {
+        if (cancel_event && WaitForSingleObject(cancel_event, 0) == WAIT_OBJECT_0) {
+            result = CaptureStatus::CANCELLED; goto cleanup;
+        }
         if (!firstFrameSeen) {
             // 等首帧也要有界，防止设备无响应时死循环。
             if (GetTickCount64() - captureOpenTick > CameraWarmup::kMaxMs) {
@@ -301,19 +370,18 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
                 break;
             }
         }
-        DWORD streamIndex = 0, flags = 0;
+        DWORD flags = 0;
         LONGLONG llTimeStamp = 0;
         SafeRelease(&pSample);
         SafeRelease(&pBuffer);
 
-        hr = pReader->ReadSample(
-            (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-            0, &streamIndex, &flags, &llTimeStamp, &pSample
-        );
+        hr = callback->Read(pReader, cancel_event, firstFrameSeen ? 1500 : 3000,
+                            &flags, &llTimeStamp, &pSample);
 
         if (FAILED(hr)) {
             last_hr = hr;
-            result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED)
+            result = hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ? CaptureStatus::CANCELLED :
+                     (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED || hr == MF_E_HW_MFT_FAILED_START_STREAMING)
                      ? CaptureStatus::DEVICE_BUSY : CaptureStatus::CAPTURE_FAILED;
             goto cleanup;
         }
@@ -445,7 +513,10 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
             stage = L"second frame";
             const ULONGLONG holdStart = GetTickCount64();
             if (hold_ms > 0) {
-                Sleep(hold_ms);
+                if (cancel_event && WaitForSingleObject(cancel_event, hold_ms) == WAIT_OBJECT_0) {
+                    result = CaptureStatus::CANCELLED; goto cleanup;
+                }
+                if (!cancel_event) Sleep(hold_ms);
             }
             const LONGLONG targetTs = (lastSampleTs > 0)
                 ? lastSampleTs + static_cast<LONGLONG>(hold_ms) * 10000LL
@@ -455,14 +526,12 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
             for (int tries = 0; tries < 240; ++tries) {
                 SafeRelease(&pSample);
                 SafeRelease(&pBuffer);
-                DWORD streamIndex = 0, flags = 0;
+                DWORD flags = 0;
                 LONGLONG llTimeStamp = 0;
-                hr = pReader->ReadSample(
-                    (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM,
-                    0, &streamIndex, &flags, &llTimeStamp, &pSample);
+                hr = callback->Read(pReader, cancel_event, 1500, &flags, &llTimeStamp, &pSample);
                 if (FAILED(hr)) {
                     last_hr = hr;
-                    result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED)
+                    result = (hr == E_ACCESSDENIED || hr == MF_E_VIDEO_RECORDING_DEVICE_INVALIDATED || hr == MF_E_HW_MFT_FAILED_START_STREAMING)
                                  ? CaptureStatus::DEVICE_BUSY : CaptureStatus::CAPTURE_FAILED;
                     goto cleanup;
                 }
@@ -548,6 +617,7 @@ cleanup:
         CoTaskMemFree(ppDevices);
     }
     SafeRelease(&pConfig);
+    SafeRelease(&callback);
 
     const long long elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - start_time).count();
@@ -568,6 +638,12 @@ cleanup:
 }
 
 } // namespace
+
+CaptureStatus Camera_Capture(CaptureFrame* frame, CaptureTransform* transform, HANDLE cancel_event) {
+    if (!frame || !frame->rgb192) return CaptureStatus::CAPTURE_FAILED;
+    frame->tick_ms = 0;
+    return CaptureSession(frame, 1, 0, transform, cancel_event);
+}
 
 CaptureStatus Camera_CaptureFrame192(uint8_t* out_rgb192, float* out_avg_luma,
                                      CaptureTransform* out_transform) {

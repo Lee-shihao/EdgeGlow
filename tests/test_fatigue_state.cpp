@@ -9,6 +9,8 @@
 
 TEST_CASE(FatigueState_OfflineDecay)
 {
+    CHECK_NEAR(FatigueState_ApplyOfflineDecay(240.0f, 1000, 601000, 600.0f),
+               0.0f, 1e-6f);
     CHECK_NEAR(FatigueState_ApplyOfflineDecay(50.0f, 1000, 1000, 600.0f),
                50.0f, 1e-6f);
     CHECK_NEAR(FatigueState_ApplyOfflineDecay(50.0f, 1000, 301000, 600.0f),

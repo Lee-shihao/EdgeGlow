@@ -95,6 +95,17 @@ TEST_CASE(WorkStats_RollDayResetsToday)
     CHECK_EQ((int)stats.sample_count, 0);
 }
 
+TEST_CASE(WorkStats_UnknownDoesNotCreateWorkOrRest)
+{
+    WorkStats stats{};
+    WorkStats_OnSample(&stats, 10.0f, PRESENCE_PRESENT, false, 1.0f, false);
+    WorkStats_OnSample(&stats, 60.0f, PRESENCE_UNKNOWN, true, 1.0f, false);
+    CHECK_NEAR(stats.work_sec, 10.0f, 1e-6f);
+    CHECK_NEAR(stats.rest_sec, 0.0f, 1e-6f);
+    CHECK_NEAR(stats.poor_posture_sec, 0.0f, 1e-6f);
+    CHECK_NEAR(stats.unknown_sec, 60.0f, 1e-6f);
+}
+
 TEST_CASE(WorkStats_SaveLoadRoundTripAndCorruption)
 {
     ClearStatsFile();

@@ -107,6 +107,7 @@ float FatigueState_ApplyOfflineDecay(float score, uint64_t saved_at_ms,
                            : static_cast<float>(EG_REST_DURATION_SEC);
     const double downtimeSec =
         static_cast<double>(now_ms - saved_at_ms) / 1000.0;
+    if (downtimeSec >= rest) return 0.0f;
     const double recovered =
         static_cast<double>(score) - 100.0 * downtimeSec / static_cast<double>(rest);
     if (!std::isfinite(recovered) || recovered <= 0.0) {

@@ -327,12 +327,14 @@ void DrawHeaderIcon(Graphics& g, const RectF& rect)
 const wchar_t* StateValueText(AppState state)
 {
     switch (state) {
-    case AppState::NORMAL_WORK:        return EdgeGlow_Text(L"正常坐姿", L"Normal posture");
+    case AppState::NORMAL_WORK:        return EdgeGlow_Text(L"在位工作", L"At desk");
     case AppState::SLOUCHING:          return EdgeGlow_Text(L"不良姿态", L"Poor posture");
     case AppState::AWAY_RESTING:       return EdgeGlow_Text(L"离开恢复", L"Away / resting");
     case AppState::PAUSED_MANUAL:      return EdgeGlow_Text(L"手动暂停", L"Manually paused");
     case AppState::PAUSED_MEETING:     return EdgeGlow_Text(L"会议占用", L"Meeting / camera occupied");
     case AppState::PAUSED_SYSTEM:      return EdgeGlow_Text(L"系统挂起", L"System suspended");
+    case AppState::UNKNOWN:            return EdgeGlow_Text(L"暂无法判断", L"Awaiting observation");
+    case AppState::LOW_ACTIVITY:       return EdgeGlow_Text(L"久未活动", L"Low activity");
     default:                           return EdgeGlow_Text(L"未知", L"Unknown");
     }
 }
@@ -729,10 +731,12 @@ void Render(Graphics& g, int width, int height)
         rows[2].level = StatusLevel::Error;
     }
 
+    wchar_t calibrationProgress[32] = {};
+    (void)swprintf(calibrationProgress, 32, L"%d/5", snapshot.calibration_samples);
     rows[3].label = EdgeGlow_Text(L"坐姿校准", L"Calibration");
     switch (calibStatus) {
     case 0:  rows[3].status = EdgeGlow_Text(L"未校准", L"Not calibrated"); rows[3].level = StatusLevel::Muted; break;
-    case 1:  rows[3].status = EdgeGlow_Text(L"等待采样", L"Waiting"); rows[3].level = StatusLevel::Warn; break;
+    case 1:  rows[3].status = calibrationProgress; rows[3].level = StatusLevel::Warn; break;
     case 2:  rows[3].status = EdgeGlow_Text(L"成功", L"Success"); rows[3].level = StatusLevel::Ok; break;
     default: rows[3].status = EdgeGlow_Text(L"失败", L"Failed"); rows[3].level = StatusLevel::Error; break;
     }

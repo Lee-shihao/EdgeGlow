@@ -98,6 +98,7 @@ bool WorkStats_RollDay(WorkStats* stats, uint32_t today)
     stats->work_sec = 0.0f;
     stats->rest_sec = 0.0f;
     stats->poor_posture_sec = 0.0f;
+    stats->unknown_sec = 0.0f;
     stats->current_streak_sec = 0.0f;
     stats->longest_streak_sec = 0.0f;
     stats->last_score = 0.0f;
@@ -122,13 +123,15 @@ void WorkStats_OnSample(WorkStats* stats, float dt, PresenceState verdict,
         if (poor_posture) {
             stats->poor_posture_sec += dt;
         }
-    } else {
+    } else if (verdict == PRESENCE_ABSENT) {
         stats->rest_sec += dt;
         stats->current_streak_sec = 0.0f;
+    } else {
+        stats->unknown_sec += dt;
     }
     ++stats->sample_count;
 
-    if (reminder_fired && stats->last_score < 100.0f) {
+    if (reminder_fired) {
         ++stats->reminder_count;
     }
     stats->last_score = score;
@@ -170,7 +173,8 @@ bool WorkStats_Load(WorkStats* stats)
     if (!readOk || bytesRead != EG_STATS_RECORD_SIZE) {
         return false;
     }
-    if (GetUint32(record) != EG_WORK_STATS_VERSION ||
+    const uint32_t recordVersion = GetUint32(record);
+    if ((recordVersion != 1u && recordVersion != EG_WORK_STATS_VERSION) ||
         GetUint32(record + EG_STATS_RECORD_SIZE - 4) != Crc32(record, EG_STATS_RECORD_SIZE - 4u)) {
         return false;
     }
@@ -182,6 +186,7 @@ bool WorkStats_Load(WorkStats* stats)
     const float work = GetFloat(record + 8);
     const float rest = GetFloat(record + 12);
     const float poor = GetFloat(record + 16);
+    const float unknown = recordVersion >= 2u ? GetFloat(record + 40) : 0.0f;
     const float streak = GetFloat(record + 20);
     const float longest = GetFloat(record + 24);
     const float lastScore = GetFloat(record + 28);
@@ -190,6 +195,7 @@ bool WorkStats_Load(WorkStats* stats)
     if (!isfinite(work) || work < 0.0f || work > 86400.0f ||
         !isfinite(rest) || rest < 0.0f || rest > 86400.0f ||
         !isfinite(poor) || poor < 0.0f || poor > 86400.0f ||
+        !isfinite(unknown) || unknown < 0.0f || unknown > 86400.0f ||
         !isfinite(streak) || streak < 0.0f || streak > 86400.0f ||
         !isfinite(longest) || longest < 0.0f || longest > 86400.0f ||
         !isfinite(lastScore) || lastScore < 0.0f || lastScore > 10000.0f) {
@@ -200,6 +206,7 @@ bool WorkStats_Load(WorkStats* stats)
     stats->work_sec = work;
     stats->rest_sec = rest;
     stats->poor_posture_sec = poor;
+    stats->unknown_sec = unknown;
     stats->current_streak_sec = streak;
     stats->longest_streak_sec = longest;
     stats->last_score = lastScore;
@@ -230,6 +237,7 @@ bool WorkStats_Save(const WorkStats* stats)
     PutFloat(record + 28, stats->last_score);
     PutUint32(record + 32, stats->reminder_count);
     PutUint32(record + 36, stats->sample_count);
+    PutFloat(record + 40, stats->unknown_sec);
     PutUint32(record + EG_STATS_RECORD_SIZE - 4, Crc32(record, EG_STATS_RECORD_SIZE - 4u));
 
     HANDLE file = CreateFileW(tempPath, GENERIC_WRITE, 0, NULL,

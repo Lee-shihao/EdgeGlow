@@ -172,8 +172,10 @@ TEST_CASE(SamplePolicy_AdaptiveIntervals)
     CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_PRESENT, 299999), 5);
 
     // 已确认离位：降频到 30s（用户配置更大时保留更大值）。
-    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_ABSENT, 0), 30);
-    CHECK_EQ(SamplePolicy_NextIntervalSec(60, PRESENCE_ABSENT, 0), 60);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_ABSENT, 20000), 30);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(60, PRESENCE_ABSENT, 20000), 30);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_ABSENT, 0), 5);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_UNKNOWN, 600000), 5);
 
     // 在位但连续 5 分钟无键鼠输入：降频到 15s。
     CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_PRESENT, 300000), 15);
@@ -182,5 +184,5 @@ TEST_CASE(SamplePolicy_AdaptiveIntervals)
 
     // 基础周期非法时回退默认值。
     CHECK_EQ(SamplePolicy_NextIntervalSec(0, PRESENCE_PRESENT, 0), 5);
-    CHECK_EQ(SamplePolicy_NextIntervalSec(-3, PRESENCE_ABSENT, 0), 30);
+    CHECK_EQ(SamplePolicy_NextIntervalSec(-3, PRESENCE_ABSENT, 20000), 30);
 }

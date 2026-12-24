@@ -10,14 +10,15 @@
 extern "C" {
 #endif
 
-#define EG_WORK_STATS_VERSION 1u
+#define EG_WORK_STATS_VERSION 2u
 
 typedef struct WorkStats {
     uint32_t day_key;            // YYYYMMDD 本地日期
     uint32_t version;
     float    work_sec;           // 当日累计确认在岗工作时长
     float    rest_sec;           // 当日累计确认离开/休息时长
-    float    poor_posture_sec;   // 当日不良姿态（前倾/低头/静态姿态）累计时长
+    float    poor_posture_sec;   // 当日前倾/低头累计时长，低活动单独处理
+    float    unknown_sec;        // 当日观测未知时长，不计入工作或休息
     float    current_streak_sec; // 当前连续在岗时长（确认离开时中断）
     float    longest_streak_sec; // 当日最长连续在岗时长
     float    last_score;         // 上一帧工作负荷，用于提醒上升沿检测

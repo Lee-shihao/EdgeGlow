@@ -1,6 +1,8 @@
 #include "config.h"
 
 #include "logger/logger.h"
+#include "posture.h"
+#include <math.h>
 
 #include <stdlib.h>
 #include <wchar.h>
@@ -97,7 +99,7 @@ static float read_float(const wchar_t* section, const wchar_t* key,
     (void)GetPrivateProfileStringW(section, key, default_text,
                                    buffer, 64, s_ini_path);
     value = wcstof(buffer, &end);
-    if (end == buffer) {
+    if (end == buffer || !isfinite(value)) {
         return fallback;
     }
     return value;
@@ -134,7 +136,7 @@ void Config_Init(void)
 
     s_config.sample_interval_sec = clamp_int(
         GetPrivateProfileIntW(EG_SECTION_GENERAL, L"SampleIntervalSec", 5, s_ini_path),
-        1, 300);
+        1, 30);
     s_config.log_level = clamp_int(
         GetPrivateProfileIntW(EG_SECTION_GENERAL, L"LogLevel", 2, s_ini_path),
         0, 4);
@@ -157,6 +159,13 @@ void Config_Init(void)
         EG_SECTION_CALIBRATION, L"BaseShoulderWidth", L"0.0", 0.0f);
     s_config.base_neck_dy = read_float(
         EG_SECTION_CALIBRATION, L"BaseNeckDy", L"0.0", 0.0f);
+    s_config.base_aspect_ratio = read_float(
+        EG_SECTION_CALIBRATION, L"AspectRatio", L"1.0", 1.0f);
+    // v2 基准使用等比例坐标，旧版基准不能直接复用。
+    s_config.has_baseline = s_config.has_baseline &&
+        GetPrivateProfileIntW(EG_SECTION_CALIBRATION, L"GeometryVersion", 0, s_ini_path) == 2 &&
+        Posture_BaselineValid(s_config.base_shoulder_width, s_config.base_neck_dy) &&
+        s_config.base_aspect_ratio >= 0.25f && s_config.base_aspect_ratio <= 4.0f;
 
     if (s_config.max_width_px < s_config.min_width_px) {
         s_config.max_width_px = s_config.min_width_px;
@@ -166,7 +175,7 @@ void Config_Init(void)
              s_ini_path, s_config.sample_interval_sec, s_config.log_level,
              s_config.has_baseline ? 1 : 0);
     if (s_config.sample_interval_sec < 3) {
-        LOG_WARN(L"SampleIntervalSec=%d is a debugging setting; production default is 8s",
+        LOG_WARN(L"SampleIntervalSec=%d is a debugging setting; production default is 5s",
                  s_config.sample_interval_sec);
     }
 }
@@ -196,11 +205,15 @@ bool Config_WriteAll(void)
     if (!write_int(EG_SECTION_CALIBRATION, L"HasBaseline", s_config.has_baseline ? 1 : 0)) ok = false;
     if (!write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", s_config.base_shoulder_width)) ok = false;
     if (!write_float(EG_SECTION_CALIBRATION, L"BaseNeckDy", s_config.base_neck_dy)) ok = false;
+    if (!write_float(EG_SECTION_CALIBRATION, L"AspectRatio", s_config.base_aspect_ratio)) ok = false;
+    if (!write_int(EG_SECTION_CALIBRATION, L"GeometryVersion", 2)) ok = false;
     return ok;
 }
 
-bool Config_WriteBaseline(float shoulder_width, float neck_dy)
+bool Config_WriteBaseline(float shoulder_width, float neck_dy, float aspect_ratio)
 {
+    if (!Posture_BaselineValid(shoulder_width, neck_dy) || !isfinite(aspect_ratio) ||
+        aspect_ratio < 0.25f || aspect_ratio > 4.0f) return false;
     wchar_t shoulder_text[64];
     wchar_t neck_text[64];
     wchar_t content[256];
@@ -215,6 +228,10 @@ bool Config_WriteBaseline(float shoulder_width, float neck_dy)
     content[pos++] = L'\0';
     pos += swprintf(content + pos, 256 - pos, L"BaseNeckDy=%ls", neck_text);
     content[pos++] = L'\0';
+    pos += swprintf(content + pos, 256 - pos, L"AspectRatio=%.5f", aspect_ratio);
+    content[pos++] = L'\0';
+    pos += swprintf(content + pos, 256 - pos, L"GeometryVersion=2");
+    content[pos++] = L'\0';
     content[pos] = L'\0';
 
     if (!write_section(EG_SECTION_CALIBRATION, content)) {
@@ -224,6 +241,7 @@ bool Config_WriteBaseline(float shoulder_width, float neck_dy)
     s_config.has_baseline = true;
     s_config.base_shoulder_width = shoulder_width;
     s_config.base_neck_dy = neck_dy;
+    s_config.base_aspect_ratio = aspect_ratio;
     return true;
 }
 

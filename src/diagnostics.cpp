@@ -119,6 +119,9 @@ std::wstring BuildDiagnosticsText(SharedState* state)
             state->today_reminders, state->today_poor_sec / 60.0f);
     AddLine(text, EdgeGlow_Text(L"校准状态: %ls\n", L"Calibration: %ls\n"),
             CalibStatusText(calib_status));
+    AddLine(text, EdgeGlow_Text(L"校准样本: %d/5\n未知观测: %.1f 分钟\n",
+                                L"Calibration samples: %d/5\nUnknown observations: %.1f min\n"),
+            snapshot.calibration_samples, state->today_unknown_sec / 60.0f);
     AddLine(text, EdgeGlow_Text(L"用户暂停: %ls\n", L"User paused: %ls\n"),
             BoolText(Tray_IsUserPaused()));
     AddLine(text, EdgeGlow_Text(L"系统挂起: %ls\n", L"System suspended: %ls\n"),

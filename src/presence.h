@@ -23,15 +23,15 @@ enum {
 // 关键点证据阈值：用于几何合理性筛选（头部/肩部点上该阈值才算有效证据点）。
 #define EG_PRESENCE_CONF 0.35f
 
-// 画面亮度可用区间（仅用于诊断/UI 提示，不参与在位判定）：
+// 画面亮度可用区间；区间外的观测不可用于确认在位或离席。
 // 低于下限为近全黑/遮挡，高于上限为 AE 过曝瞬态。
 #define EG_PRESENCE_MIN_SAMPLE_LUMA 10.0f
 #define EG_PRESENCE_MAX_SAMPLE_LUMA 235.0f
 
-// 头肩联合评分 P 的双阈值（初始值，基于真实样本验证）：
+// 启发式头肩评分，不是校准后的概率。阈值需用独立真人样本验证。
 //   P >= 0.38          -> 在位证据
 //   P <= 0.15          -> 不在位证据
-//   0.15 < P < 0.38    -> 保持原状态（清零切换计数）
+//   0.15 < P < 0.38    -> 未知，不结算工作或休息
 // 真实样本实测：真人坐姿 P=0.52~0.82；空椅/遮挡 P=0.14~0.30（几何均不合格）。
 #define EG_PRESENCE_PRESENT_THRESHOLD 0.38f
 #define EG_PRESENCE_ABSENT_THRESHOLD 0.15f
@@ -49,17 +49,17 @@ enum {
 // 塌缩样本几乎为 0；真实坐姿人体显著大于此值。
 #define EG_PRESENCE_MIN_SPREAD 0.04f
 
-// 已确认的在位状态只有两种：在（PRESENT）/ 不在（ABSENT）。
-// 最终状态由连续 N 次「证据」确认得到（见 FatigueFSM_Update）。
+// UNKNOWN 表示证据不足或正在确认；不能计作工作或休息。
 typedef enum PresenceState {
     PRESENCE_PRESENT = 0,   // 有人体存在证据（工作负荷增长）
-    PRESENCE_ABSENT         // 无人体存在证据（离席恢复）
+    PRESENCE_ABSENT,
+    PRESENCE_UNKNOWN
 } PresenceState;
 
 // 单次采样的证据等级（三档，双阈值 + 迟滞）：
 //   PRESENT -> 连续 2 次确认在位
 //   ABSENT  -> 连续 2 次确认离席
-//   NONE    -> 中间区间：清零切换计数，保持原状态
+//   NONE    -> 中间区间：清零切换计数，进入未知
 typedef enum PresenceEvidence {
     PRESENCE_EVIDENCE_NONE = 0,
     PRESENCE_EVIDENCE_PRESENT,
@@ -78,9 +78,12 @@ typedef struct PresenceResult {
 //   H = max(N, EL, ER)
 //   S = 0.6 * max(SL, SR) + 0.4 * min(SL, SR)
 //   P = 0.45 * H + 0.55 * S
-// 关键点空间位置不合理（几何塌缩/不足 2 点）视为背景误识别：不构成在位证据，
-// 直接输出 ABSENT 证据（评分归零）。
+// 几何异常仅输出 NONE；只有整体低置信才生成无人候选，仍需连续确认。
 PresenceResult Presence_Evaluate(const float kp[EG_KEYPOINT_COUNT][3]);
+
+// 坐标、分数均有限且位于有效图像内。质量门控按具体部位调用。
+bool Presence_KeypointValid(const float kp[EG_KEYPOINT_COUNT][3], int index, float min_score);
+bool Presence_ImageUsable(float avg_luma);
 
 #ifdef __cplusplus
 }
