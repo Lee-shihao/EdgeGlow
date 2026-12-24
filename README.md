@@ -5,7 +5,7 @@
 EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and poor posture. It uses a local camera and ONNX Runtime to detect posture, then provides gentle reminders through a screen-edge glow.
 
 **Platform:** Windows 10 / 11 x64  
-**Current release:** 1.2.1
+**Current release:** 1.2.2
 
 **License:** [MIT](LICENSE)
 
@@ -13,7 +13,7 @@ EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and 
 
 - Local posture detection with MoveNet Lightning
 - 50-minute work / 10-minute rest reminder cycle
-- Multi-monitor edge glow with fullscreen application protection
+- Multi-monitor edge glow with three colors, a static option, and fullscreen protection
 - Posture calibration and live pose preview
 - Dark native Windows interface
 - Daily work and rest statistics
@@ -24,13 +24,13 @@ EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and 
 
 Download the latest Windows release from [GitHub Releases](https://github.com/Lee-shihao/EdgeGlow/releases).
 
-- `EdgeGlow-Setup-1.2.1.exe`: standard installation
-- `EdgeGlow-Portable-1.2.1.exe`: no-install portable edition
+- `EdgeGlow-Setup-1.2.2.exe`: standard installation
+- `EdgeGlow-Portable-1.2.2.exe`: no-install portable edition
 
 ## Quick start
 
-1. Start EdgeGlow.
-2. Open it from the system tray.
+1. Finish installation or launch EdgeGlow from its shortcut.
+2. The status panel opens automatically. Closing it keeps the app in the tray.
 3. Complete a posture calibration with a comfortable, upright sitting position.
 4. Adjust camera position or lighting if posture detection is unstable.
 
@@ -38,7 +38,7 @@ The app automatically uses English or Simplified Chinese based on the Windows us
 
 ## Privacy
 
-EdgeGlow processes camera samples locally. Images are never uploaded. By default frames are not saved. When the log level is set to DEBUG or TRACE for troubleshooting, the 192x192 analysis frames are saved locally as PPM files (up to 200 rolling files) under `%LOCALAPPDATA%\EdgeGlow\logs\presence\`; returning the log level to INFO stops saving. Configuration and logs remain under the current user's local application data directory.
+EdgeGlow processes camera samples locally. Images are never uploaded. By default frames are not saved. When the log level is set to DEBUG or TRACE for troubleshooting, the 192x192 analysis frames are saved locally as PPM files (up to 200 rolling files) under `%LOCALAPPDATA%\EdgeGlow\logs\presence\`; returning the log level to INFO stops saving. Logs remain under the current user's local application data directory. Configuration is stored beside the executable, falling back to local application data when that directory is not writable.
 
 ## Build
 

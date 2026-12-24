@@ -32,7 +32,8 @@ Install:
   Double-click EdgeGlow-Setup.exe and follow the wizard. No administrator
   privileges are required. By default EdgeGlow is installed to
   %LOCALAPPDATA%\\Programs\\EdgeGlow, with Start Menu / Desktop shortcuts and
-  launch-at-logon enabled.
+  launch-at-logon enabled. The app opens after installation by default,
+  and each launch opens its status panel.
 
 Uninstall:
   Open Settings -> Apps -> Installed apps (or Control Panel ->

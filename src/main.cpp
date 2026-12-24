@@ -41,7 +41,6 @@ const wchar_t* kWindowClass = L"EdgeGlowMainWindow";
 const wchar_t* kInstanceMutexName = L"Local\\EdgeGlow.SingleInstance";
 const UINT kStatusMessage = WM_APP + 2;
 const UINT_PTR kAnimationTimer = 2001;
-const double kPi = 3.14159265358979323846;
 const DWORD kWorkerExitTimeoutMs = 5000;
 const ULONGLONG kFullscreenLogIntervalMs = 5000;
 
@@ -96,6 +95,7 @@ UINT_PTR g_animationTimerId = 0;
 ULONG_PTR g_gdiplusToken = 0;
 alignas(32) uint8_t g_frame_rgb[192 * 192 * 3] = {};
 bool g_overlayAvailable = false;
+BOOL g_systemAnimations = TRUE;
 ULONGLONG g_lastFullscreenLogTick = 0;
 
 void SetLastErrorTelemetry(SharedState* state, unsigned long code, const wchar_t* message)
@@ -142,7 +142,7 @@ unsigned __stdcall WorkerThread(void* parameter)
 {
     SharedState* state = static_cast<SharedState*>(parameter);
     const EdgeGlowConfig* config = Config_Get();
-    LOG_INFO(L"Worker thread started (single-frame sampling, observation contract v2)");
+    LOG_INFO(L"监测已启动 / Monitoring started");
     if (!Camera_InitSubsystem()) {
         state->runtime_status.store(static_cast<uint8_t>(RuntimeStatus::CAMERA_ERROR));
         SetLastErrorTelemetry(state, ERROR_DLL_INIT_FAILED, L"Camera subsystem init failed");
@@ -168,11 +168,15 @@ unsigned __stdcall WorkerThread(void* parameter)
     PostureAnalyzer posture;
     Posture_Init(&posture);
     float baselineAspect = config->base_aspect_ratio;
-    if (config->has_baseline) Posture_SetBaseline(&posture, config->base_shoulder_width, config->base_neck_dy);
+    if (config->has_baseline) {
+        Posture_SetBaseline(&posture, config->base_shoulder_width, config->base_neck_dy);
+        state->calib_status.store(posture.has_baseline ? 2 : 0);
+    }
     CalibrationSession calibration;
     PostureReminder postureReminder;
     ULONGLONG lastFrameTick = 0, lastSaveTick = GetTickCount64();
     int intervalSec = config->sample_interval_sec;
+    FsmState reportedState = FSM_UNKNOWN;
     const auto publish = [&]() {
         state->fatigue_score.store(FatigueFSM_GetScore(&fsm));
         state->reminder_active.store(fsm.load.reminder_active);
@@ -318,7 +322,7 @@ unsigned __stdcall WorkerThread(void* parameter)
             }
             if(postureReminder.update(frame.tick_ms,dt,
                 fsm.interval_presence==PRESENCE_PRESENT && poseUsable,flags)) {
-                state->posture_reminder_until_ms.store(GetTickCount64()+6000);
+                state->posture_reminder_until_ms.store(GetTickCount64()+EG_GLOW_PREVIEW_MS);
                 LOG_INFO(L"Posture/activity reminder triggered (lean=%d down=%d static=%d)",
                          flags.leaning,flags.head_down,flags.static_posture);
             }
@@ -338,7 +342,11 @@ unsigned __stdcall WorkerThread(void* parameter)
                 t.keypoints[i]={keypoints[k][1],keypoints[k][0],keypoints[k][2]};
             }
             ReleaseSRWLockExclusive(&state->telemetry_lock);
-            LOG_INFO(L"Sample: presence=%ls evidence=%ls P=%.3f geometry=%d usable=%d dt=%.2f accounted=%d load=%.2f flags=%d/%d/%d cap=%.1fms infer=%.1fms",
+            if (fsmState != reportedState) {
+                LOG_INFO(EdgeGlow_Text(L"状态：%ls", L"Status: %ls"), AppStateText(static_cast<AppState>(fsmState)));
+                reportedState = fsmState;
+            }
+            LOG_DEBUG(L"Sample: presence=%ls evidence=%ls P=%.3f geometry=%d usable=%d dt=%.2f accounted=%d load=%.2f flags=%d/%d/%d cap=%.1fms infer=%.1fms",
                 PresenceText(fsm.presence),EvidenceText(presence.evidence),presence.confidence,presence.geometry_ok,
                 poseUsable,dt,static_cast<int>(fsm.interval_presence),FatigueFSM_GetScore(&fsm),
                 flags.leaning,flags.head_down,flags.static_posture,captureMs,inferenceMs);
@@ -412,9 +420,22 @@ void UpdateOverlayFrame()
     // 提醒带迟滞：由 WorkLoadEngine 的 reminder_active 决定触发/解除。
     // 传入虚高分数让 OverlayShouldShowReminder 只负责测试模式/暂停/全屏等开关，
     // 避免把迟滞状态重新降级成“按分数判断”。
-    const bool active = OverlayShouldShowReminder(
+    const bool eligible = OverlayShouldShowReminder(
         wantReminder ? 100.0f : 0.0f, preview, solid,
         userPaused, systemSuspended, meetingBusy, fullscreenBlocked);
+    static bool wasEligible = false;
+    static bool wasTest = false;
+    static ULONGLONG started = 0;
+    const ULONGLONG now = GetTickCount64();
+    if (eligible && (!wasEligible || isTest != wasTest)) started = now;
+    wasEligible = eligible;
+    wasTest = isTest;
+    const ULONGLONG effectStart = preview ? g_state.test_glow_started_ms.load() : started;
+    const double elapsed = static_cast<double>(now - effectStart) / 1000.0;
+    const EdgeGlowConfig* config = Config_Get();
+    const bool motion = config->glow_motion && g_systemAnimations;
+    const float envelope = solid ? 1.0f : OverlayReminderEnvelope(elapsed, motion, isTest || !reminderActive);
+    const bool active = eligible && envelope > 0.001f;
     const bool suppressed = fullscreenBlocked;
 
     if (!g_overlayAvailable) {
@@ -427,7 +448,7 @@ void UpdateOverlayFrame()
     }
 
     if (!active) {
-        if (g_animationTimerId != 0) {
+        if (!eligible && g_animationTimerId != 0) {
             (void)KillTimer(g_hwnd, g_animationTimerId);
             g_animationTimerId = 0;
             LOG_INFO(L"Overlay animation timer stopped");
@@ -435,40 +456,37 @@ void UpdateOverlayFrame()
         const bool wasVisible = Overlay_IsVisible();
         const ULONGLONG start = GetTickCount64();
         Overlay_Update(false, score, 0.0f, 0, 0, 0, 0);
-        const float elapsed = static_cast<float>(GetTickCount64() - start);
+        const float renderMs = static_cast<float>(GetTickCount64() - start);
         if (wasVisible) {
             LOG_INFO(L"Overlay hidden");
         }
-        UpdateOverlayTelemetry(&g_state, elapsed, false, suppressed, Overlay_GetMonitorCount());
+        UpdateOverlayTelemetry(&g_state, renderMs, false, suppressed, Overlay_GetMonitorCount());
+        if (eligible) g_animationTimerId = SetTimer(g_hwnd, kAnimationTimer, 500, nullptr);
         return;
     }
     if (g_animationTimerId == 0) {
-        g_animationTimerId = SetTimer(g_hwnd, kAnimationTimer, 33, nullptr);
+        g_animationTimerId = SetTimer(g_hwnd, kAnimationTimer, 50, nullptr);
         LOG_INFO(L"Overlay animation timer started (id=%llu)",
                  static_cast<unsigned long long>(g_animationTimerId));
     }
 
-    const double seconds = std::chrono::duration<double>(
-                               std::chrono::steady_clock::now().time_since_epoch())
-                               .count();
-    const float breath = static_cast<float>(
-        (1.0 + std::sin(2.0 * kPi * 0.4 * seconds)) * 0.5);
-
-    const EdgeGlowConfig* config = Config_Get();
+    (void)SetTimer(g_hwnd, kAnimationTimer, motion ? 50 : 500, nullptr);
+    const float breath = motion ? OverlayBreathPhase(elapsed) : 0.55f;
     const int rgb = config->glow_color_rgb;
     const COLORREF color = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 
     const bool wasVisible = Overlay_IsVisible();
     const ULONGLONG start = GetTickCount64();
     Overlay_Update(true, scoreForGlow, breath, color,
-                   config->min_width_px, config->max_width_px, config->max_alpha,
+                   config->min_width_px, config->max_width_px,
+                   static_cast<int>(config->max_alpha * envelope),
                    solid ? OverlayRenderMode::SolidRed : OverlayRenderMode::Normal);
-    const float elapsed = static_cast<float>(GetTickCount64() - start);
+    const float renderMs = static_cast<float>(GetTickCount64() - start);
     if (!wasVisible) {
         LOG_INFO(L"Overlay activated (mode=%ls score=%.1f monitors=%d)",
                  solid ? L"SolidRed" : L"Normal", scoreForGlow, Overlay_GetMonitorCount());
     }
-    UpdateOverlayTelemetry(&g_state, elapsed, true, false, Overlay_GetMonitorCount());
+    UpdateOverlayTelemetry(&g_state, renderMs, true, false, Overlay_GetMonitorCount());
 }
 
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -509,6 +527,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     case WM_POWERBROADCAST:
         return Tray_OnPowerBroadcast(hwnd, wParam, &g_state);
+    case WM_SETTINGCHANGE:
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &g_systemAnimations, 0);
+        return 0;
     case WM_DISPLAYCHANGE:
         LOG_INFO(L"WM_DISPLAYCHANGE received; rebuilding overlay monitors");
         Overlay_RebuildMonitors(g_hinstance);
@@ -533,7 +554,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
 void EnableDpiAwareness()
 {
     if (SetProcessDPIAware()) {
-        LOG_INFO(L"Process DPI awareness enabled");
+        LOG_DEBUG(L"Process DPI awareness enabled");
     }
 }
 
@@ -567,14 +588,7 @@ int EdgeGlowMain(HINSTANCE hInstance)
             const bool activated = ActivateExistingInstance();
             LOG_WARN(L"Another EdgeGlow instance is running; existing panel activated=%d",
                      activated ? 1 : 0);
-            const wchar_t* message =
-                activated
-                    ? EdgeGlow_Text(L"EdgeGlow 已在运行，已为你打开现有实例的状态面板。",
-                                    L"EdgeGlow is already running. The status panel has been opened.")
-                    : EdgeGlow_Text(L"EdgeGlow 已在运行，请稍候查看系统托盘图标。",
-                                    L"EdgeGlow is already running. Check the system tray.");
-            (void)MessageBoxW(nullptr, message, L"EdgeGlow",
-                              MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+
         }
         Log_Shutdown();
         return 0;
@@ -586,15 +600,16 @@ int EdgeGlowMain(HINSTANCE hInstance)
     LOG_INFO(L"EdgeGlow V%ls starting (build=%ls, launch=%ls)",
              EDGEGLOW_VERSION_TEXT, IsMockBuild() ? L"MOCK" : L"REAL",
              autostartLaunch ? L"autostart" : L"manual");
-    LOG_INFO(L"Built-in rhythm: work=%ds rest=%ds",
+    LOG_DEBUG(L"Built-in rhythm: work=%ds rest=%ds",
              EG_WORK_DURATION_SEC, EG_REST_DURATION_SEC);
-    LOG_INFO(L"Paths: ini=%ls log=%ls", Config_GetIniPath(), Log_GetCurrentFilePath());
+    LOG_DEBUG(L"Paths: ini=%ls log=%ls", Config_GetIniPath(), Log_GetCurrentFilePath());
     if (PresenceDump_Enabled()) {
         LOG_INFO(L"Presence dump enabled (debug log level): frames saved to %ls\\presence",
                  Log_GetDirectory());
     }
 
     EnableDpiAwareness();
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &g_systemAnimations, 0);
 
     HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool comInitialized = SUCCEEDED(comResult);
@@ -651,6 +666,7 @@ int EdgeGlowMain(HINSTANCE hInstance)
     if (!DonationWindow_Init(hInstance)) {
         LOG_WARN(L"Donation window initialization failed");
     }
+    StatusWindow_Show();
     // Debug shortcut: EdgeGlow.exe --preview opens the skeleton preview on start.
     if (wcsstr(GetCommandLineW(), L"--preview") != nullptr) {
         PreviewWindow_Show();
@@ -662,7 +678,7 @@ int EdgeGlowMain(HINSTANCE hInstance)
                   Overlay_GetMonitorCount());
         SetLastErrorTelemetry(&g_state, ERROR_GEN_FAILURE, L"Overlay initialization failed");
     } else {
-        LOG_INFO(L"Overlay ready (monitors=%d)", Overlay_GetMonitorCount());
+        LOG_INFO(L"%ls", EdgeGlow_Text(L"边缘提醒已就绪", L"Edge reminder ready"));
     }
 
     {

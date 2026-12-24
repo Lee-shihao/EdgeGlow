@@ -142,16 +142,17 @@ void Config_Init(void)
         0, 4);
 
     s_config.glow_color_rgb = GetPrivateProfileIntW(
-        EG_SECTION_OVERLAY, L"GlowColorRGB", 15412525, s_ini_path);
+        EG_SECTION_OVERLAY, L"GlowColorRGB", 15239543, s_ini_path);
     s_config.min_width_px = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MinWidthPx", 20, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MinWidthPx", 12, s_ini_path),
         1, 200);
     s_config.max_width_px = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxWidthPx", 48, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxWidthPx", 28, s_ini_path),
         1, 400);
     s_config.max_alpha = clamp_int(
-        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxAlpha", 210, s_ini_path),
+        GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxAlpha", 120, s_ini_path),
         0, 255);
+    s_config.glow_motion = GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"Motion", 1, s_ini_path) != 0;
 
     s_config.has_baseline = GetPrivateProfileIntW(
         EG_SECTION_CALIBRATION, L"HasBaseline", 0, s_ini_path) != 0;
@@ -201,6 +202,7 @@ bool Config_WriteAll(void)
     if (!write_int(EG_SECTION_OVERLAY, L"MinWidthPx", s_config.min_width_px)) ok = false;
     if (!write_int(EG_SECTION_OVERLAY, L"MaxWidthPx", s_config.max_width_px)) ok = false;
     if (!write_int(EG_SECTION_OVERLAY, L"MaxAlpha", s_config.max_alpha)) ok = false;
+    if (!write_int(EG_SECTION_OVERLAY, L"Motion", s_config.glow_motion ? 1 : 0)) ok = false;
 
     if (!write_int(EG_SECTION_CALIBRATION, L"HasBaseline", s_config.has_baseline ? 1 : 0)) ok = false;
     if (!write_float(EG_SECTION_CALIBRATION, L"BaseShoulderWidth", s_config.base_shoulder_width)) ok = false;
@@ -253,4 +255,14 @@ bool Config_SaveLogLevel(int log_level)
         s_config.log_level = clamped;
     }
     return ok;
+}
+
+bool Config_SaveGlow(int color_rgb, bool motion)
+{
+    if (color_rgb < 0 || color_rgb > 0xffffff) return false;
+    if (!write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", color_rgb) ||
+        !write_int(EG_SECTION_OVERLAY, L"Motion", motion ? 1 : 0)) return false;
+    s_config.glow_color_rgb = color_rgb;
+    s_config.glow_motion = motion;
+    return true;
 }

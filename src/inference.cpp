@@ -238,7 +238,7 @@ bool ReadTensorInfo(const OrtTypeInfo* typeInfo, const wchar_t* label,
         wcscat(shapeText, part);
     }
     wcscat(shapeText, L"]");
-    LOG_INFO(L"Inference %ls metadata: elemType=%d shape=%ls", label,
+    LOG_DEBUG(L"Inference %ls metadata: elemType=%d shape=%ls", label,
              (int)elementType, shapeText);
 
     *outType = elementType;
@@ -344,7 +344,7 @@ bool Inference_Init()
         return false;
     }
 
-    LOG_INFO(L"Loading ONNX model: %ls", modelPath);
+    LOG_DEBUG(L"Loading ONNX model: %ls", modelPath);
     if (!StatusOk(g_api->CreateSession(g_env, modelPath, g_options, &g_session), L"CreateSession")) {
         CleanupInternal();
         return false;
@@ -421,7 +421,7 @@ bool Inference_Init()
     wchar_t outputNameWide[256] = {};
     NarrowToWide(g_inputName, inputNameWide, 256);
     NarrowToWide(g_outputName, outputNameWide, 256);
-    LOG_INFO(L"Inference initialized (REAL): input=%ls output=%ls kind=%d",
+    LOG_DEBUG(L"Inference initialized (REAL): input=%ls output=%ls kind=%d",
              inputNameWide, outputNameWide, static_cast<int>(g_inputKind));
 
     g_int32Input.assign(kInputElements, 0);

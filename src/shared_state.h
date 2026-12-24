@@ -87,7 +87,8 @@ struct SharedState {
     std::atomic<unsigned long long> posture_reminder_until_ms{0};
     std::atomic<bool>     calibrate_request{false}; // UI 线程置位，Worker 线程执行基准坐姿校准
     std::atomic<bool>     reset_request{false};     // UI 线程置位，手动清零疲劳值
-    std::atomic<bool>     test_glow_active{false};  // UI 线程预览 3 秒红光标志
+    std::atomic<unsigned long long> test_glow_started_ms{0};
+    std::atomic<bool>     test_glow_active{false};  // UI 线程预览 8 秒边缘光标志
     std::atomic<bool>     test_solid_active{false}; // 固定纯红边框诊断测试标志
     std::atomic<bool>     is_running{true};         // 进程退出标志
 

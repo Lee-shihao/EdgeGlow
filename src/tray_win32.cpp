@@ -1,6 +1,7 @@
 #include "tray_win32.h"
 
 #include "config.h"
+#include "overlay_math.h"
 #include "debug_dump.h"
 #include "diagnostics.h"
 #include "donation_window.h"
@@ -451,7 +452,7 @@ void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state)
     if (!WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)) {
         Log_Win32Error(LOG_LEVEL_WARN, L"Tray WTSRegisterSessionNotification", GetLastError());
     }
-    LOG_INFO(L"Tray initialized (icon=%d)", g_iconAdded ? 1 : 0);
+    LOG_DEBUG(L"Tray initialized (icon=%d)", g_iconAdded ? 1 : 0);
 }
 
 void Tray_Shutdown(HWND hwnd)
@@ -492,10 +493,11 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         (void)SetTimer(hwnd, kTimerCalibrateDelay, 2000, nullptr);
         break;
     case EG_CMD_TEST_GLOW:
-        LOG_INFO(L"User command: test edge glow (3s)");
+        LOG_INFO(L"User command: test edge glow (8s)");
+        state->test_glow_started_ms.store(GetTickCount64());
         state->test_glow_active.store(true);
         (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
-        (void)SetTimer(hwnd, kTimerTestGlow, 3000, nullptr);
+        (void)SetTimer(hwnd, kTimerTestGlow, EG_GLOW_PREVIEW_MS, nullptr);
         LOG_INFO(L"Test glow requested: flag set, refresh message posted");
         break;
     case EG_CMD_TEST_SOLID:
@@ -576,7 +578,7 @@ void Tray_OnTimer(HWND hwnd, WPARAM wParam, SharedState* state)
         (void)KillTimer(hwnd, kTimerTestGlow);
         state->test_glow_active.store(false);
         (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
-        LOG_INFO(L"Test glow ended (3s elapsed)");
+        LOG_INFO(L"Test glow ended (8s elapsed)");
     } else if (wParam == kTimerTestSolid) {
         (void)KillTimer(hwnd, kTimerTestSolid);
         state->test_solid_active.store(false);

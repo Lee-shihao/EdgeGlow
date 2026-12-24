@@ -3,6 +3,7 @@
 #include "overlay_math.h"
 
 #include <vector>
+#include <limits>
 
 TEST_CASE(OverlayMath_GlowParams_BorderWidth)
 {
@@ -26,20 +27,16 @@ TEST_CASE(OverlayMath_GlowParams_BorderWidth)
 
 TEST_CASE(OverlayMath_GlowParams_Alpha)
 {
-    // max_alpha = 175 -> min_alpha = max(70, 87) = 87.
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, -1.0f, 16, 40, 175).alpha, 87);
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 175).alpha, 87);
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 175).alpha, 131);
+    // The trough is one quarter of the configured peak, including low peaks.
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, -1.0f, 16, 40, 175).alpha, 43);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 175).alpha, 43);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 175).alpha, 109);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 175).alpha, 175);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 2.0f, 16, 40, 175).alpha, 175);
-
-    // max_alpha = 100 -> min_alpha = max(70, 50) = 70.
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 100).alpha, 70);
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 100).alpha, 85);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 100).alpha, 25);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.5f, 16, 40, 100).alpha, 62);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 100).alpha, 100);
-
-    // max_alpha below 70 must not make min_alpha exceed max_alpha.
-    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 20).alpha, 20);
+    CHECK_EQ(OverlayComputeGlowParams(100.0f, 0.0f, 16, 40, 20).alpha, 5);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 20).alpha, 20);
     CHECK_EQ(OverlayComputeGlowParams(100.0f, 1.0f, 16, 40, 0).alpha, 0);
 
@@ -76,7 +73,8 @@ TEST_CASE(OverlayMath_FillEdgeBands_GradientAndCenter)
     CHECK_EQ(pixels[6 * w + 6], 0u);
 
     auto expected = [&](int distance) -> uint32_t {
-        const int alpha = static_cast<int>(edge) * (border - distance) / border;
+        const float falloff = static_cast<float>(border-distance)/border;
+        const int alpha = static_cast<int>(edge*falloff*falloff);
         return OverlayPremultiplyPixel(r, g, b, static_cast<uint8_t>(alpha));
     };
 
@@ -90,7 +88,7 @@ TEST_CASE(OverlayMath_FillEdgeBands_GradientAndCenter)
     CHECK_EQ(pixels[5 * w + 0], expected(0));
     CHECK_EQ(pixels[5 * w + 9], expected(0));
 
-    // Distance 1 -> alpha = 133; distance 2 -> alpha = 66.
+    // Quadratic falloff keeps the glow concentrated at the edge.
     CHECK_EQ(pixels[1 * w + 5], expected(1));
     CHECK_EQ(pixels[8 * w + 5], expected(1));
     CHECK_EQ(pixels[5 * w + 1], expected(1));
@@ -179,4 +177,39 @@ TEST_CASE(OverlayMath_ReminderPolicy)
     CHECK_FALSE(OverlayShouldShowReminder(150.0f, false, false, false, true, false, false));
     CHECK_FALSE(OverlayShouldShowReminder(150.0f, false, false, false, false, true, false));
     CHECK_FALSE(OverlayShouldShowReminder(150.0f, false, false, false, false, false, true));
+}
+
+TEST_CASE(OverlayMath_ReminderEnvelope)
+{
+    CHECK_NEAR(OverlayReminderEnvelope(0, true, false), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(1, true, false), .5f, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(2, true, false), 1, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(15, true, false), .5f, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(16, true, false), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(59.99, true, false), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(61, true, false), .5f, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(1, false, false), 1, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(16, false, false), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(7, true, true), .5f, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(8, true, true), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(61, true, true), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(-1, true, false), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(std::numeric_limits<double>::infinity(), true, false), 0, 1e-6f);
+    CHECK_NEAR(OverlayReminderEnvelope(std::numeric_limits<double>::quiet_NaN(), true, false), 0, 1e-6f);
+    for (int i=0; i<12000; ++i) {
+        const double time=i*.01;
+        const float value=OverlayReminderEnvelope(time,true,false);
+        CHECK_TRUE(value>=0 && value<=1);
+        CHECK_NEAR(value,OverlayReminderEnvelope(time+60,true,false),1e-4f);
+    }
+}
+
+TEST_CASE(OverlayMath_SlowBreathing)
+{
+    CHECK_NEAR(OverlayBreathPhase(0),0,1e-6f);
+    CHECK_NEAR(OverlayBreathPhase(2),.5f,1e-6f);
+    CHECK_NEAR(OverlayBreathPhase(4),1,1e-6f);
+    CHECK_NEAR(OverlayBreathPhase(8),0,1e-6f);
+    CHECK_NEAR(OverlayBreathPhase(-1),0,1e-6f);
+    CHECK_NEAR(OverlayBreathPhase(std::numeric_limits<double>::quiet_NaN()),0,1e-6f);
 }

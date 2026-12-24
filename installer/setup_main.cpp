@@ -119,7 +119,7 @@ struct State {
     std::wstring pathText;
     bool desktopChecked = true;
     bool autoStartChecked = true;
-    bool launchChecked = false;
+    bool launchChecked = true;
     bool uninstallArmed = false;
     ULONGLONG armTick = 0;
 
@@ -1155,7 +1155,7 @@ void RunAction()
         if (install && g_state.launchChecked) {
             ShellExecuteW(nullptr, L"open",
                           JoinPath(g_state.opt.installDir, kExeName).c_str(),
-                          nullptr, g_state.opt.installDir.c_str(), SW_SHOWNORMAL);
+                          L"--show", g_state.opt.installDir.c_str(), SW_SHOWNORMAL);
         }
         DestroyWindow(g_state.hwnd);
         return;

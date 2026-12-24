@@ -1,6 +1,7 @@
 #include "overlay_math.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 OverlayGlowParams OverlayComputeGlowParams(float score, float breath_phase,
@@ -22,8 +23,8 @@ OverlayGlowParams OverlayComputeGlowParams(float score, float breath_phase,
         border = 1;
     }
 
-    // 呼吸谷值不低于峰值的 1/2 且至少 70，保证整个周期都清晰可见，同时保留明显起伏。
-    int min_alpha = std::max(70, max_alpha / 2);
+    // 谷值保持柔和，避免原来的高不透明度常亮边框。
+    int min_alpha = max_alpha / 4;
     if (min_alpha > max_alpha) {
         min_alpha = max_alpha;
     }
@@ -69,8 +70,8 @@ bool OverlayFillEdgeBands(uint32_t* pixels, int width, int height, int border_wi
         if (solid) {
             return solid_pixel;
         }
-        // max_band >= 1 且 0 <= distance < max_band，因此 alpha 必然落在 [0, 255]。
-        const int alpha = static_cast<int>(edge_alpha) * (max_band - distance) / max_band;
+        const float falloff = static_cast<float>(max_band - distance) / max_band;
+        const int alpha = static_cast<int>(edge_alpha * falloff * falloff);
         return OverlayPremultiplyPixel(r, g, b, static_cast<uint8_t>(alpha));
     };
 
@@ -118,6 +119,23 @@ bool OverlayFillEdgeBands(uint32_t* pixels, int width, int height, int border_wi
         }
     }
     return true;
+}
+
+float OverlayBreathPhase(double elapsed_sec)
+{
+    if (!std::isfinite(elapsed_sec) || elapsed_sec < 0.0) return 0.0f;
+    return static_cast<float>((1.0 - std::cos(6.283185307179586 * elapsed_sec / 8.0)) * 0.5);
+}
+
+float OverlayReminderEnvelope(double elapsed_sec, bool motion, bool preview)
+{
+    if (!std::isfinite(elapsed_sec) || elapsed_sec < 0.0) return 0.0f;
+    const double t = preview ? elapsed_sec : std::fmod(elapsed_sec, 60.0);
+    const double duration = preview ? EG_GLOW_PREVIEW_MS / 1000.0 : 16.0;
+    if (t >= duration) return 0.0f;
+    if (!motion) return 1.0f;
+    const double linear = std::min({1.0, t / 2.0, (duration - t) / 2.0});
+    return static_cast<float>(linear * linear * (3.0 - 2.0 * linear));
 }
 
 bool OverlayShouldShowReminder(float score, bool test_glow, bool test_solid,

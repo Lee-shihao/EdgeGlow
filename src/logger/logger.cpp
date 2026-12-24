@@ -242,8 +242,8 @@ void Log_Write(LogLevel level, const wchar_t* fmt, ...)
         g_recent[index].minute = now.wMinute;
         g_recent[index].second = now.wSecond;
         g_recent[index].level = (int)level;
-        wcsncpy(g_recent[index].message, message, 159);
-        g_recent[index].message[159] = L'\0';
+        wcsncpy(g_recent[index].message, message, EG_LOG_MESSAGE_CAPACITY - 1);
+        g_recent[index].message[EG_LOG_MESSAGE_CAPACITY - 1] = L'\0';
         g_recent_head = (g_recent_head + 1) % EG_LOG_RECENT_CAPACITY;
         if (g_recent_count < EG_LOG_RECENT_CAPACITY) {
             ++g_recent_count;

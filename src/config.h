@@ -12,10 +12,11 @@ typedef struct EdgeGlowConfig {
     int   sample_interval_sec;  // 摄像头间歇采样周期，默认 5
     int   log_level;            // 0 TRACE ~ 4 ERROR，默认 2 INFO
 
-    int   glow_color_rgb;       // 0x00RRGGBB，默认 0x00EB2D2D
-    int   min_width_px;         // 初始光晕宽度，默认 20
-    int   max_width_px;         // 最大光晕宽度，默认 48
-    int   max_alpha;            // 呼吸峰值透明度，默认 210
+    int   glow_color_rgb;       // 0x00RRGGBB，默认 0x00E88977
+    int   min_width_px;         // 初始光晕宽度，默认 12
+    int   max_width_px;         // 最大光晕宽度，默认 28
+    int   max_alpha;            // 呼吸峰值透明度，默认 120
+    bool  glow_motion;          // false: 静态提示，避免持续动态刺激
 
     bool  has_baseline;
     float base_shoulder_width;
@@ -40,6 +41,7 @@ bool Config_WriteBaseline(float shoulder_width, float neck_dy, float aspect_rati
 
 // 持久化日志级别。
 bool Config_SaveLogLevel(int log_level);
+bool Config_SaveGlow(int color_rgb, bool motion);
 
 #ifdef __cplusplus
 }

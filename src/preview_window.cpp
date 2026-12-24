@@ -788,7 +788,7 @@ bool PreviewWindow_Init(HINSTANCE hInstance, SharedState* state)
     if (region != nullptr) {
         (void)SetWindowRgn(g_hwnd, region, TRUE);
     }
-    LOG_INFO(L"Pose preview window created (scale=%.2f)", g_scale);
+    LOG_DEBUG(L"Pose preview window created (scale=%.2f)", g_scale);
     return true;
 }
 

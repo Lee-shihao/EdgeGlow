@@ -406,7 +406,7 @@ bool DonationWindow_Init(HINSTANCE hInstance)
     if (region != nullptr) {
         (void)SetWindowRgn(g_hwnd, region, TRUE);
     }
-    LOG_INFO(L"Donation window created");
+    LOG_DEBUG(L"Donation window created");
     return true;
 }
 

@@ -17,12 +17,13 @@ typedef enum LogLevel {
 } LogLevel;
 
 #define EG_LOG_RECENT_CAPACITY 16
+#define EG_LOG_MESSAGE_CAPACITY 1024
 typedef struct LogRecentEntry {
     unsigned short hour;
     unsigned short minute;
     unsigned short second;
     int level;
-    wchar_t message[160];
+    wchar_t message[EG_LOG_MESSAGE_CAPACITY];
 } LogRecentEntry;
 
 void Log_Init(void);

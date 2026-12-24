@@ -2,10 +2,16 @@
 
 #include <stdint.h>
 
+constexpr unsigned int EG_GLOW_PREVIEW_MS = 8000;
+
 struct OverlayGlowParams {
     int border_width;
     uint8_t alpha;
 };
+
+// 周期 8 秒、两轮后休息；平滑淡入/淡出，静态模式保留安静间隔。
+float OverlayReminderEnvelope(double elapsed_sec, bool motion, bool preview);
+float OverlayBreathPhase(double elapsed_sec);
 
 // 正常呼吸光晕的边框宽度与透明度（纯函数，便于单元测试）。
 OverlayGlowParams OverlayComputeGlowParams(float score, float breath_phase,

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cwchar>
 #include <vector>
+#include <string>
 
 using namespace Gdiplus;
 
@@ -24,26 +25,30 @@ namespace {
 
 const wchar_t* kStatusClass = L"EdgeGlowStatusWindow";
 const UINT kPanelTimerId = 3001;
-const UINT kPanelTimerMs = 250;
-const int kBaseW = 640;
-const int kBaseH = 940;
+const UINT kPanelTimerMs = 1000;
+const int kBaseW = 680;
+const int kBaseH = 824;
 const UINT kPauseToggleCommand = 0xFFFFu;
+const UINT kColorBaseCommand = 0xFFF0u;
+const UINT kMotionCommand = 0xFFF3u;
+const int kGlowColors[] = {0xE88977, 0xD9AD65, 0x6BBDB4};
 
-const int kHitQuickBase = 0;
 const int kHitChipBase = 4;
 const int kHitClose = 10;
+const int kHitColorBase = kHitClose + 1;
+const int kHitMotion = kHitColorBase + 3;
 
-const Color kColorBgTop(255, 21, 23, 28);
-const Color kColorBgBottom(255, 14, 16, 20);
-const Color kColorCard(255, 27, 30, 38);
-const Color kColorCardBorder(255, 43, 47, 58);
+const Color kColorBgTop(255, 26, 32, 42);
+const Color kColorBgBottom(255, 18, 23, 31);
+const Color kColorCard(255, 33, 41, 53);
+const Color kColorCardBorder(255, 46, 56, 70);
 const Color kColorCardHover(255, 34, 38, 48);
-const Color kColorCardHoverBorder(255, 100, 62, 62);
+const Color kColorCardHoverBorder(255, 153, 119, 104);
 const Color kColorTextPrimary(255, 243, 244, 246);
 const Color kColorTextSecondary(255, 156, 163, 175);
-const Color kColorTextMuted(255, 107, 114, 128);
-const Color kColorAccentA(255, 255, 94, 94);
-const Color kColorAccentB(255, 235, 45, 45);
+const Color kColorTextMuted(255, 137, 148, 164);
+const Color kColorAccentA(255, 232, 137, 119);
+const Color kColorAccentB(255, 217, 173, 101);
 const Color kColorGreen(255, 61, 214, 140);
 const Color kColorYellow(255, 251, 191, 36);
 const Color kColorRed(255, 248, 113, 113);
@@ -88,14 +93,15 @@ struct PanelLayout {
     RectF scoreLabel;
     RectF progressBar;
     RectF cards[4];
-    RectF quickTitle;
     RectF quickButtons[4];
-    RectF diagTitle;
-    RectF diagRows[4];
+    RectF healthLine;
+    RectF calibrationLine;
+    RectF reminderTitle;
+    RectF swatches[3];
+    RectF motionButton;
     RectF chips[kChipCount];
     RectF statsTitle;
-    RectF statsLine1;
-    RectF statsLine2;
+    RectF statsCards[3];
     RectF logTitle;
     RectF logArea;
 };
@@ -126,6 +132,11 @@ Bitmap* g_headerIcon = nullptr;
 Bitmap* g_backbuffer = nullptr;
 int g_backW = 0;
 int g_backH = 0;
+HWND g_logEdit = nullptr;
+HFONT g_logFont = nullptr;
+HBRUSH g_logBrush = nullptr;
+WNDPROC g_logProc = nullptr;
+std::wstring g_logText;
 
 int S(int value)
 {
@@ -226,70 +237,6 @@ float MeasureTextWidth(const wchar_t* text, const Font& font)
 }
 
 // ---------------- Icons ----------------
-
-void DrawIconTarget(Graphics& g, float cx, float cy, const Color& color)
-{
-    Pen pen(color, SF(1.6f));
-    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-    const float r = SF(6.5f);
-    const float inner = SF(2.2f);
-    g.DrawEllipse(&pen, cx - r, cy - r, r * 2.0f, r * 2.0f);
-    g.DrawEllipse(&pen, cx - inner, cy - inner, inner * 2.0f, inner * 2.0f);
-    g.DrawLine(&pen, cx - r - SF(3), cy, cx - r + SF(2), cy);
-    g.DrawLine(&pen, cx + r - SF(2), cy, cx + r + SF(3), cy);
-    g.DrawLine(&pen, cx, cy - r - SF(3), cx, cy - r + SF(2));
-    g.DrawLine(&pen, cx, cy + r - SF(2), cx, cy + r + SF(3));
-}
-
-void DrawIconBulb(Graphics& g, float cx, float cy, const Color& color)
-{
-    Pen pen(color, SF(1.6f));
-    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-    const float r = SF(5.5f);
-    g.DrawEllipse(&pen, cx - r, cy - r - SF(2), r * 2.0f, r * 2.0f);
-    g.DrawLine(&pen, cx - SF(3), cy + r - SF(1), cx - SF(2.5f), cy + r + SF(3));
-    g.DrawLine(&pen, cx + SF(3), cy + r - SF(1), cx + SF(2.5f), cy + r + SF(3));
-    g.DrawLine(&pen, cx - SF(2.5f), cy + r + SF(3), cx + SF(2.5f), cy + r + SF(3));
-    g.DrawLine(&pen, cx - r - SF(4), cy - r - SF(4), cx - r - SF(1), cy - r - SF(1));
-    g.DrawLine(&pen, cx + r + SF(4), cy - r - SF(4), cx + r + SF(1), cy - r - SF(1));
-}
-
-void DrawIconRefresh(Graphics& g, float cx, float cy, const Color& color)
-{
-    Pen pen(color, SF(1.6f));
-    pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
-    const float r = SF(6.5f);
-    g.DrawArc(&pen, cx - r, cy - r, r * 2.0f, r * 2.0f, -70.0f, 300.0f);
-    const float angle = -70.0f * 3.14159265f / 180.0f;
-    const float ax = cx + r * std::cos(angle);
-    const float ay = cy + r * std::sin(angle);
-    PointF arrow[3] = {
-        PointF(ax + SF(4.5f), ay + SF(0.5f)),
-        PointF(ax - SF(1.5f), ay - SF(4.5f)),
-        PointF(ax - SF(1.5f), ay + SF(3.0f))
-    };
-    SolidBrush brush(color);
-    g.FillPolygon(&brush, arrow, 3);
-}
-
-void DrawIconPause(Graphics& g, float cx, float cy, const Color& color, bool showPlay)
-{
-    Pen pen(color, SF(1.6f));
-    const float r = SF(8.0f);
-    g.DrawEllipse(&pen, cx - r, cy - r, r * 2.0f, r * 2.0f);
-    SolidBrush brush(color);
-    if (showPlay) {
-        PointF arrow[3] = {
-            PointF(cx - SF(3), cy - SF(4.5f)),
-            PointF(cx - SF(3), cy + SF(4.5f)),
-            PointF(cx + SF(5), cy)
-        };
-        g.FillPolygon(&brush, arrow, 3);
-    } else {
-        g.FillRectangle(&brush, cx - SF(4), cy - SF(4.5f), SF(2.6f), SF(9.0f));
-        g.FillRectangle(&brush, cx + SF(1.4f), cy - SF(4.5f), SF(2.6f), SF(9.0f));
-    }
-}
 
 void DrawHeaderIcon(Graphics& g, const RectF& rect)
 {
@@ -402,100 +349,85 @@ void DrawProgressBar(Graphics& g, const RectF& rect, float ratio)
 
 void BuildLayout(int width, int height)
 {
-    (void)height;
     g_layout = PanelLayout{};
-
-    const float margin = static_cast<float>(S(24));
-    const float gap = static_cast<float>(S(12));
-    const float contentW = static_cast<float>(width) - margin * 2.0f;
-    const float colW = (contentW - gap) / 2.0f;
-
-    const float headerTop = static_cast<float>(S(20));
-    const float headerH = static_cast<float>(S(36));
-    g_layout.headerIcon = RectF(margin, headerTop, static_cast<float>(S(32)),
-                                static_cast<float>(S(32)));
-    // 标题按实际字宽布局，避免 "EdgeGlow" 在高 DPI/字体回退时被省略号截断。
-    float titleWidth = static_cast<float>(S(100));
-    if (g_fonts.title != nullptr) {
-        const float measured = MeasureTextWidth(L"EdgeGlow", *g_fonts.title);
-        if (measured + SF(8.0f) > titleWidth) {
-            titleWidth = measured + SF(8.0f);
-        }
+    const float m = SF(28), gap = SF(12), w = width - 2*m;
+    auto row = [&](float y, float h) { return RectF(m, SF(y), w, SF(h)); };
+    g_layout.headerIcon = RectF(m, SF(24), SF(32), SF(32));
+    const float titleW = std::max(SF(110), MeasureTextWidth(L"EdgeGlow", *g_fonts.title) + SF(8));
+    g_layout.headerTitle = RectF(m + SF(44), SF(24), titleW, SF(36));
+    g_layout.headerVersion = RectF(g_layout.headerTitle.GetRight()+SF(8), SF(26), SF(80), SF(32));
+    g_layout.closeButton = RectF(width-m-SF(28), SF(28), SF(28), SF(28));
+    g_layout.statusPill = RectF(g_layout.closeButton.X-SF(98), SF(28), SF(84), SF(28));
+    g_layout.scoreText = row(82, 56);
+    g_layout.scoreLabel = row(144, 26);
+    g_layout.progressBar = row(180, 6);
+    const float cardW = (w-3*gap)/4;
+    for (int i=0; i<4; ++i) {
+        g_layout.cards[i] = RectF(m+i*(cardW+gap), SF(208), cardW, SF(70));
+        g_layout.quickButtons[i] = RectF(m+i*(cardW+gap), SF(294), cardW, SF(54));
     }
-    g_layout.headerTitle = RectF(margin + static_cast<float>(S(44)), headerTop,
-                                 titleWidth, headerH);
-    g_layout.headerVersion = RectF(g_layout.headerTitle.X + titleWidth + SF(8.0f),
-                                   headerTop, static_cast<float>(S(100)), headerH);
-    g_layout.closeButton = RectF(static_cast<float>(width) - margin - static_cast<float>(S(24)),
-                                 headerTop + static_cast<float>(S(6)),
-                                 static_cast<float>(S(24)), static_cast<float>(S(24)));
-    g_layout.statusPill = RectF(g_layout.closeButton.X - static_cast<float>(S(10)) -
-                                    static_cast<float>(S(76)),
-                                headerTop + static_cast<float>(S(5)),
-                                static_cast<float>(S(76)), static_cast<float>(S(26)));
-
-    g_layout.scoreText = RectF(margin, static_cast<float>(S(64)),
-                               static_cast<float>(S(320)), static_cast<float>(S(46)));
-    g_layout.scoreLabel = RectF(margin, static_cast<float>(S(112)),
-                                static_cast<float>(S(220)), static_cast<float>(S(18)));
-    g_layout.progressBar = RectF(margin, static_cast<float>(S(136)),
-                                 contentW, static_cast<float>(S(8)));
-
-    const float cardsTop = static_cast<float>(S(160));
-    const float cardH = static_cast<float>(S(62));
-    g_layout.cards[0] = RectF(margin, cardsTop, colW, cardH);
-    g_layout.cards[1] = RectF(margin + colW + gap, cardsTop, colW, cardH);
-    g_layout.cards[2] = RectF(margin, cardsTop + cardH + gap, colW, cardH);
-    g_layout.cards[3] = RectF(margin + colW + gap, cardsTop + cardH + gap, colW, cardH);
-
-    g_layout.quickTitle = RectF(margin, static_cast<float>(S(314)),
-                                static_cast<float>(S(220)), static_cast<float>(S(20)));
-    const float buttonsTop = static_cast<float>(S(340));
-    const float buttonH = static_cast<float>(S(62));
-    g_layout.quickButtons[0] = RectF(margin, buttonsTop, colW, buttonH);
-    g_layout.quickButtons[1] = RectF(margin + colW + gap, buttonsTop, colW, buttonH);
-    g_layout.quickButtons[2] = RectF(margin, buttonsTop + buttonH + gap, colW, buttonH);
-    g_layout.quickButtons[3] = RectF(margin + colW + gap, buttonsTop + buttonH + gap, colW, buttonH);
-
-    g_layout.diagTitle = RectF(margin, static_cast<float>(S(494)),
-                               static_cast<float>(S(220)), static_cast<float>(S(20)));
-    const float rowTop = static_cast<float>(S(520));
-    const float rowH = static_cast<float>(S(34));
-    for (int i = 0; i < 4; ++i) {
-        g_layout.diagRows[i] = RectF(margin, rowTop + static_cast<float>(i) * rowH, contentW, rowH);
-    }
-
-    const float chipTop = static_cast<float>(S(666));
-    const float chipH = static_cast<float>(S(26));
-    const float chipGap = static_cast<float>(S(8));
-    const float chipW = (contentW - chipGap * static_cast<float>(kChipCount - 1)) /
-                        static_cast<float>(kChipCount);
-    for (int i = 0; i < kChipCount; ++i) {
-        g_layout.chips[i] = RectF(margin + static_cast<float>(i) * (chipW + chipGap),
-                                  chipTop, chipW, chipH);
-    }
-
-    g_layout.statsTitle = RectF(margin, static_cast<float>(S(710)),
-                                static_cast<float>(S(220)), static_cast<float>(S(20)));
-    g_layout.statsLine1 = RectF(margin, static_cast<float>(S(734)),
-                                contentW, static_cast<float>(S(20)));
-    g_layout.statsLine2 = RectF(margin, static_cast<float>(S(756)),
-                                contentW, static_cast<float>(S(20)));
-    g_layout.logTitle = RectF(margin, static_cast<float>(S(794)),
-                              static_cast<float>(S(220)), static_cast<float>(S(20)));
-    g_layout.logArea = RectF(margin, static_cast<float>(S(820)),
-                             contentW, static_cast<float>(S(96)));
-
+    g_layout.statsTitle = row(374, 24);
+    for (int i=0; i<3; ++i)
+        g_layout.statsCards[i] = RectF(m+i*(w+gap)/3, SF(408), (w-2*gap)/3, SF(60));
+    g_layout.healthLine = row(480, 24);
+    g_layout.calibrationLine = row(508, 24);
+    g_layout.reminderTitle = RectF(m, SF(550), SF(90), SF(32));
+    for (int i=0; i<3; ++i)
+        g_layout.swatches[i] = RectF(m+SF(96+i*48), SF(550), SF(36), SF(32));
+    g_layout.motionButton = RectF(width-m-SF(230), SF(550), SF(230), SF(32));
+    g_layout.logTitle = row(602, 24);
+    g_layout.logArea = row(638, 116);
+    const float chipW = (w-5*SF(8))/6;
+    for (int i=0; i<kChipCount; ++i)
+        g_layout.chips[i] = RectF(m+i*(chipW+SF(8)), height-SF(48), chipW, SF(28));
     g_hits.clear();
-    for (int i = 0; i < 4; ++i) {
-        g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.quickButtons[i]),
-                                   kQuickCommands[i]});
+    for (int i=0; i<4; ++i)
+        g_hits.push_back({HitKind::Command, ToRect(g_layout.quickButtons[i]), kQuickCommands[i]});
+    for (int i=0; i<kChipCount; ++i)
+        g_hits.push_back({HitKind::Command, ToRect(g_layout.chips[i]), kChipCommands[i]});
+    g_hits.push_back({HitKind::Close, ToRect(g_layout.closeButton), 0});
+    for (int i=0; i<3; ++i)
+        g_hits.push_back({HitKind::Command, ToRect(g_layout.swatches[i]), kColorBaseCommand+static_cast<UINT>(i)});
+    g_hits.push_back({HitKind::Command, ToRect(g_layout.motionButton), kMotionCommand});
+    if (g_logEdit) {
+        RECT r=ToRect(g_layout.logArea);
+        SetWindowPos(g_logEdit, nullptr, r.left+S(8), r.top+S(6), r.right-r.left-S(16), r.bottom-r.top-S(12), SWP_NOZORDER|SWP_NOACTIVATE);
     }
-    for (int i = 0; i < kChipCount; ++i) {
-        g_hits.push_back(HitTarget{HitKind::Command, ToRect(g_layout.chips[i]),
-                                   kChipCommands[i]});
+}
+
+// Keep a selected or scrolled log still while the user reads it.
+void UpdateRecentLogs()
+{
+    if (!g_logEdit) return;
+    DWORD first=0, last=0;
+    SendMessageW(g_logEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&first), reinterpret_cast<LPARAM>(&last));
+    SCROLLINFO scroll={};
+    scroll.cbSize=sizeof(scroll);
+    scroll.fMask=SIF_ALL;
+    GetScrollInfo(g_logEdit, SB_VERT, &scroll);
+    const bool atBottom=scroll.nPos+static_cast<int>(scroll.nPage)>=scroll.nMax;
+    if (GetFocus()==g_logEdit && (first!=last || !atBottom)) return;
+    LogRecentEntry entries[16]={};
+    const int count=Log_GetRecentEntries(entries, 16);
+    std::wstring text;
+    for (int i=0; i<count; ++i) {
+        wchar_t prefix[48];
+        swprintf(prefix, 48, L"%02u:%02u:%02u  %ls  ", entries[i].hour, entries[i].minute, entries[i].second,
+                 entries[i].level>=LOG_LEVEL_ERROR?L"ERROR":entries[i].level==LOG_LEVEL_WARN?L"WARN":entries[i].level==LOG_LEVEL_INFO?L"INFO":L"DEBUG");
+        if (i) text+=L"\r\n\r\n";
+        text+=prefix; text+=entries[i].message;
     }
-    g_hits.push_back(HitTarget{HitKind::Close, ToRect(g_layout.closeButton), 0});
+    if (text==g_logText) return;
+    const int top=static_cast<int>(SendMessageW(g_logEdit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    SetWindowTextW(g_logEdit, text.c_str());
+    g_logText=std::move(text);
+    if (atBottom || GetFocus()!=g_logEdit) {
+        SendMessageW(g_logEdit, EM_SETSEL, g_logText.size(), g_logText.size());
+        SendMessageW(g_logEdit, EM_SCROLLCARET, 0, 0);
+    } else {
+        SendMessageW(g_logEdit, EM_SETSEL, first, last);
+        SendMessageW(g_logEdit, EM_LINESCROLL, 0, top);
+    }
 }
 
 // ---------------- Rendering ----------------
@@ -577,276 +509,107 @@ void Render(Graphics& g, int width, int height)
                    c.X + pad, c.Y + c.Height - pad);
     }
 
-    // Work load
-    wchar_t scoreBuffer[32];
-    swprintf(scoreBuffer, 32, L"%.0f", score);
-    DrawTextRect(g, scoreBuffer, g_layout.scoreText, *g_fonts.score,
-                 score >= 100.0f ? Color(255, 255, 107, 107) : kColorTextPrimary);
-    DrawTextRect(g, EdgeGlow_Text(L"当前工作负荷", L"Work load"),
-                 g_layout.scoreLabel, *g_fonts.cardLabel, kColorTextSecondary);
-    {
-        wchar_t rhythmLabel[64] = {};
-        (void)swprintf(rhythmLabel, 64,
-                       EdgeGlow_Text(L"内置节律：%d 分钟工作 · %d 分钟休息",
-                                     L"Rhythm: %d min work · %d min rest"),
-                       EG_WORK_DURATION_SEC / 60, EG_REST_DURATION_SEC / 60);
-        const float margin = static_cast<float>(S(24));
-        const RectF rhythmRect(static_cast<float>(width) - margin - static_cast<float>(S(260)),
-                               g_layout.scoreLabel.Y, static_cast<float>(S(260)),
-                               g_layout.scoreLabel.Height);
-        DrawTextRect(g, rhythmLabel, rhythmRect, *g_fonts.log, kColorTextMuted,
-                     StringAlignmentFar);
-    }
-    DrawProgressBar(g, g_layout.progressBar, score / 100.0f);
+    // Lead with an actionable state; this is a work rhythm estimate, not a health score.
+    wchar_t hero[96], detail[160];
+    const int minutes=std::max(0, static_cast<int>(std::ceil((100.0f-score)*EG_WORK_DURATION_SEC/6000.0f)));
+    if (paused) wcscpy(hero, EdgeGlow_Text(L"提醒已暂停", L"Reminders paused"));
+    else if (appState==AppState::AWAY_RESTING) wcscpy(hero, EdgeGlow_Text(L"休息一下，慢慢恢复", L"Take a moment to recharge"));
+    else if (g_state && g_state->reminder_active.load()) wcscpy(hero, EdgeGlow_Text(L"该起身活动一下了", L"Time to take a break"));
+    else if (appState==AppState::UNKNOWN || runtime!=RuntimeStatus::RUNNING)
+        wcscpy(hero, EdgeGlow_Text(L"等待可靠的观测", L"Waiting for a clear view"));
+    else swprintf(hero, 96, EdgeGlow_Text(L"距休息约 %d 分钟", L"About %d min until a break"), minutes);
+    DrawTextRect(g, hero, g_layout.scoreText, *g_fonts.score, kColorTextPrimary);
+    swprintf(detail, 160, EdgeGlow_Text(L"工作负荷 %.0f / 100  ·  %d 分钟工作 / %d 分钟休息", L"Work load %.0f / 100  ·  %d min work / %d min rest"),
+             score, EG_WORK_DURATION_SEC/60, EG_REST_DURATION_SEC/60);
+    DrawTextRect(g, detail, g_layout.scoreLabel, *g_fonts.small, kColorTextSecondary);
+    DrawProgressBar(g, g_layout.progressBar, score/100.0f);
 
-    // Summary cards
-    wchar_t nextBuffer[32];
-    if (paused) {
-        wcscpy(nextBuffer, EdgeGlow_Text(L"已暂停", L"Paused"));
-    } else if (snapshot.last_sample_tick_ms == 0) {
-        wcscpy(nextBuffer, EdgeGlow_Text(L"等待中", L"Waiting"));
-    } else if (remainingSeconds <= 0) {
-        wcscpy(nextBuffer, EdgeGlow_Text(L"即将采样", L"Sampling soon"));
-    } else {
-        swprintf(nextBuffer, 32, EdgeGlow_Text(L"%lld 秒", L"%lld sec"), remainingSeconds);
-    }
-
-    const wchar_t* cameraValue = EdgeGlow_Text(L"尚未采集", L"No sample");
+    wchar_t next[32];
+    if (paused) wcscpy(next, EdgeGlow_Text(L"已暂停", L"Paused"));
+    else if (!snapshot.last_sample_tick_ms) wcscpy(next, EdgeGlow_Text(L"等待中", L"Waiting"));
+    else if (remainingSeconds<=0) wcscpy(next, EdgeGlow_Text(L"采样中", L"Sampling"));
+    else swprintf(next, 32, EdgeGlow_Text(L"%lld 秒", L"%lld sec"), remainingSeconds);
+    const wchar_t* camera=EdgeGlow_Text(L"等待中", L"Waiting");
     switch (snapshot.camera_status) {
-    case static_cast<int>(CaptureStatus::SUCCESS):         cameraValue = EdgeGlow_Text(L"已连接", L"Connected"); break;
-    case static_cast<int>(CaptureStatus::DEVICE_BUSY):     cameraValue = EdgeGlow_Text(L"被占用", L"Busy"); break;
-    case static_cast<int>(CaptureStatus::NO_CAMERA_FOUND): cameraValue = EdgeGlow_Text(L"未检测到", L"Not found"); break;
-    case static_cast<int>(CaptureStatus::CAPTURE_FAILED):  cameraValue = EdgeGlow_Text(L"采集失败", L"Capture failed"); break;
-    default: break;
+    case static_cast<int>(CaptureStatus::SUCCESS): camera=EdgeGlow_Text(L"已连接", L"Connected"); break;
+    case static_cast<int>(CaptureStatus::DEVICE_BUSY): camera=EdgeGlow_Text(L"被占用", L"Busy"); break;
+    case static_cast<int>(CaptureStatus::NO_CAMERA_FOUND): camera=EdgeGlow_Text(L"未找到", L"Not found"); break;
+    case static_cast<int>(CaptureStatus::CAPTURE_FAILED): camera=EdgeGlow_Text(L"采集失败", L"Failed"); break;
     }
+    const wchar_t* calibration=calibStatus==2?EdgeGlow_Text(L"已校准", L"Ready"):
+        calibStatus==1?EdgeGlow_Text(L"进行中", L"In progress"):
+        calibStatus>=3?EdgeGlow_Text(L"请重试", L"Retry"):EdgeGlow_Text(L"未校准", L"Not set");
+    DrawCard(g, g_layout.cards[0], EdgeGlow_Text(L"当前状态", L"Status"), StateValueText(appState), kColorTextPrimary);
+    DrawCard(g, g_layout.cards[1], EdgeGlow_Text(L"下次采样", L"Next sample"), next, kColorTextPrimary);
+    DrawCard(g, g_layout.cards[2], EdgeGlow_Text(L"摄像头", L"Camera"), camera, runtime==RuntimeStatus::CAMERA_ERROR?kColorRed:kColorTextPrimary);
+    DrawCard(g, g_layout.cards[3], EdgeGlow_Text(L"坐姿基准", L"Calibration"), calibration, calibStatus>=3?kColorYellow:kColorTextPrimary);
 
-    const wchar_t* aiValue = EdgeGlow_Text(L"正常", L"Normal");
-    if (IsMockBuild()) {
-        aiValue = EdgeGlow_Text(L"MOCK 模拟", L"MOCK");
-    } else if (runtime == RuntimeStatus::MODEL_ERROR) {
-        aiValue = EdgeGlow_Text(L"模型异常", L"Model error");
-    } else if (runtime == RuntimeStatus::INFERENCE_ERROR) {
-        aiValue = EdgeGlow_Text(L"推理异常", L"Inference error");
-    } else if (snapshot.last_sample_tick_ms == 0) {
-        aiValue = EdgeGlow_Text(L"等待中", L"Waiting");
+    const wchar_t* labels[4]={EdgeGlow_Text(L"校准",L"Calibrate"), EdgeGlow_Text(L"预览提醒",L"Try glow"), EdgeGlow_Text(L"重置负荷",L"Reset load"),
+                             paused?EdgeGlow_Text(L"恢复提醒",L"Resume"):EdgeGlow_Text(L"暂停 30 分钟",L"Pause 30m")};
+    for (int i=0; i<4; ++i) {
+        const RectF& r=g_layout.quickButtons[i];
+        const bool hover=g_hoverIndex==i;
+        FillRoundRect(g,r,SF(10),hover?kColorCardHover:kColorCard);
+        DrawRoundRect(g,r,SF(10),hover?kColorCardHoverBorder:kColorCardBorder,1);
+        DrawTextRect(g,labels[i],r,*g_fonts.button,kColorTextPrimary,StringAlignmentCenter,StringAlignmentCenter);
     }
-
-    DrawCard(g, g_layout.cards[0], EdgeGlow_Text(L"当前姿态", L"Posture"), StateValueText(appState), kColorTextPrimary);
-    DrawCard(g, g_layout.cards[1], EdgeGlow_Text(L"下次采样", L"Next sample"), nextBuffer, kColorTextPrimary);
-    DrawCard(g, g_layout.cards[2], EdgeGlow_Text(L"摄像头", L"Camera"), cameraValue,
-             runtime == RuntimeStatus::CAMERA_ERROR ? kColorRed : kColorTextPrimary);
-    DrawCard(g, g_layout.cards[3], EdgeGlow_Text(L"AI 推理", L"AI inference"), aiValue,
-             IsMockBuild() ? kColorYellow
-                           : (runtime == RuntimeStatus::MODEL_ERROR ||
-                                      runtime == RuntimeStatus::INFERENCE_ERROR
-                                  ? kColorRed
-                                  : kColorTextPrimary));
-
-    // Quick actions
-    DrawTextRect(g, EdgeGlow_Text(L"快速操作", L"Quick actions"),
-                 g_layout.quickTitle, *g_fonts.section, kColorTextPrimary);
-    static const wchar_t* const kQuickLabels[4] = {
-        EdgeGlow_Text(L"姿态校准", L"Calibrate"),
-        EdgeGlow_Text(L"测试红光", L"Test glow"),
-        EdgeGlow_Text(L"重置负荷", L"Reset load"),
-        EdgeGlow_Text(L"暂停提醒", L"Pause")
-    };
-    for (int i = 0; i < 4; ++i) {
-        const bool hovered = (g_hoverIndex == kHitQuickBase + i);
-        FillRoundRect(g, g_layout.quickButtons[i], SF(12.0f),
-                      hovered ? kColorCardHover : kColorCard);
-        DrawRoundRect(g, g_layout.quickButtons[i], SF(12.0f),
-                      hovered ? kColorCardHoverBorder : kColorCardBorder, 1.0f);
-        const RectF& button = g_layout.quickButtons[i];
-        const float cx = button.X + button.Width * 0.5f;
-        const float iconCy = button.Y + SF(21.0f);
-        const Color iconColor = hovered ? kColorTextPrimary : Color(255, 209, 213, 219);
-        switch (i) {
-        case 0: DrawIconTarget(g, cx, iconCy, iconColor); break;
-        case 1: DrawIconBulb(g, cx, iconCy, iconColor); break;
-        case 2: DrawIconRefresh(g, cx, iconCy, iconColor); break;
-        default: DrawIconPause(g, cx, iconCy, iconColor, paused); break;
-        }
-        const wchar_t* label = kQuickLabels[i];
-        if (i == 3 && paused) {
-            label = EdgeGlow_Text(L"恢复提醒", L"Resume");
-        }
-        const RectF labelRect(button.X, button.Y + SF(34.0f), button.Width, SF(22.0f));
-        DrawTextRect(g, label, labelRect, *g_fonts.button, kColorTextPrimary,
-                     StringAlignmentCenter, StringAlignmentCenter);
-    }
-
-    // Diagnostics
-    DrawTextRect(g, EdgeGlow_Text(L"运行诊断", L"Diagnostics"),
-                 g_layout.diagTitle, *g_fonts.section, kColorTextPrimary);
-    struct DiagRow {
-        const wchar_t* label;
-        const wchar_t* status;
-        StatusLevel level;
-    };
-    DiagRow rows[4];
-
-    rows[0].label = EdgeGlow_Text(L"摄像头采集", L"Camera capture");
-    if (snapshot.camera_status == static_cast<int>(CaptureStatus::SUCCESS)) {
-        rows[0].status = EdgeGlow_Text(L"正常", L"Normal");
-        rows[0].level = StatusLevel::Ok;
-    } else if (snapshot.camera_status == static_cast<int>(CaptureStatus::DEVICE_BUSY)) {
-        rows[0].status = EdgeGlow_Text(L"被占用", L"Busy");
-        rows[0].level = StatusLevel::Warn;
-    } else if (snapshot.camera_status < 0) {
-        rows[0].status = EdgeGlow_Text(L"未采集", L"No sample");
-        rows[0].level = StatusLevel::Muted;
-    } else {
-        rows[0].status = EdgeGlow_Text(L"异常", L"Error");
-        rows[0].level = StatusLevel::Error;
-    }
-
-    rows[1].label = EdgeGlow_Text(L"姿态推理", L"Pose inference");
-    if (IsMockBuild()) {
-        rows[1].status = EdgeGlow_Text(L"模拟模式", L"Mock mode");
-        rows[1].level = StatusLevel::Warn;
-    } else if (runtime == RuntimeStatus::MODEL_ERROR) {
-        rows[1].status = EdgeGlow_Text(L"模型异常", L"Model error");
-        rows[1].level = StatusLevel::Error;
-    } else if (runtime == RuntimeStatus::INFERENCE_ERROR) {
-        rows[1].status = EdgeGlow_Text(L"推理异常", L"Inference error");
-        rows[1].level = StatusLevel::Error;
-    } else if (snapshot.camera_status == static_cast<int>(CaptureStatus::SUCCESS)) {
-        rows[1].status = EdgeGlow_Text(L"正常", L"Normal");
-        rows[1].level = StatusLevel::Ok;
-    } else {
-        rows[1].status = EdgeGlow_Text(L"等待中", L"Waiting");
-        rows[1].level = StatusLevel::Muted;
-    }
-
-    rows[2].label = EdgeGlow_Text(L"Overlay 渲染", L"Overlay");
-    if (snapshot.overlay_monitor_count <= 0) {
-        rows[2].status = EdgeGlow_Text(L"未初始化", L"Not initialized");
-        rows[2].level = StatusLevel::Error;
-    } else if (snapshot.overlay_last_ok) {
-        rows[2].status = EdgeGlow_Text(L"正常", L"Normal");
-        rows[2].level = StatusLevel::Ok;
-    } else {
-        rows[2].status = EdgeGlow_Text(L"绘制失败", L"Render failed");
-        rows[2].level = StatusLevel::Error;
-    }
-
-    wchar_t calibrationProgress[32] = {};
-    (void)swprintf(calibrationProgress, 32, L"%d/5", snapshot.calibration_samples);
-    rows[3].label = EdgeGlow_Text(L"坐姿校准", L"Calibration");
-    switch (calibStatus) {
-    case 0:  rows[3].status = EdgeGlow_Text(L"未校准", L"Not calibrated"); rows[3].level = StatusLevel::Muted; break;
-    case 1:  rows[3].status = calibrationProgress; rows[3].level = StatusLevel::Warn; break;
-    case 2:  rows[3].status = EdgeGlow_Text(L"成功", L"Success"); rows[3].level = StatusLevel::Ok; break;
-    default: rows[3].status = EdgeGlow_Text(L"失败", L"Failed"); rows[3].level = StatusLevel::Error; break;
-    }
-
-    for (int i = 0; i < 4; ++i) {
-        const RectF& row = g_layout.diagRows[i];
-        DrawTextRect(g, rows[i].label,
-                     RectF(row.X, row.Y, row.Width * 0.6f, row.Height),
-                     *g_fonts.small, kColorTextSecondary);
-        const RectF pill(row.X + row.Width - SF(78.0f),
-                         row.Y + (row.Height - SF(24.0f)) * 0.5f,
-                         SF(78.0f), SF(24.0f));
-        DrawPill(g, pill, rows[i].status, rows[i].level);
-    }
-
-    // Secondary chips
-    static const wchar_t* const kChipLabels[kChipCount] = {
-        EdgeGlow_Text(L"导出诊断", L"Export diag"),
-        EdgeGlow_Text(L"打开日志", L"Open logs"),
-        EdgeGlow_Text(L"姿态预览", L"Pose preview"),
-        nullptr,
-        EdgeGlow_Text(L"支持捐赠", L"Donate"),
-        L"GitHub Star"
-    };
-    wchar_t levelLabel[48];
-    swprintf(levelLabel, 48, EdgeGlow_Text(L"日志: %ls", L"Log: %ls"),
-             Log_GetLevelName());
-    for (int i = 0; i < kChipCount; ++i) {
-        const bool hovered = (g_hoverIndex == kHitChipBase + i);
-        FillRoundRect(g, g_layout.chips[i], SF(8.0f),
-                      hovered ? kColorCardHover : kColorCard);
-        DrawRoundRect(g, g_layout.chips[i], SF(8.0f),
-                      hovered ? kColorCardHoverBorder : kColorCardBorder, 1.0f);
-        DrawTextRect(g, i == 3 ? levelLabel : kChipLabels[i], g_layout.chips[i],
-                     *g_fonts.chip,
-                     hovered ? kColorTextPrimary : kColorTextSecondary,
-                     StringAlignmentCenter, StringAlignmentCenter);
-    }
-
-    // Today's work statistics (per-natural-day aggregation)
-    DrawTextRect(g, EdgeGlow_Text(L"今日概览", L"Today"),
-                 g_layout.statsTitle, *g_fonts.section, kColorTextPrimary);
-    if (g_state != nullptr) {
+    DrawTextRect(g,EdgeGlow_Text(L"今日",L"Today"),g_layout.statsTitle,*g_fonts.section,kColorTextPrimary);
+    float work=0,rest=0,streak=0;
+    if (g_state) {
         AcquireSRWLockShared(&g_state->telemetry_lock);
-        const float workSec = g_state->today_work_sec;
-        const float restSec = g_state->today_rest_sec;
-        const float poorSec = g_state->today_poor_sec;
-        const float streakSec = g_state->current_streak_sec;
-        const float longestSec = g_state->longest_streak_sec;
-        const uint32_t reminders = g_state->today_reminders;
+        work=g_state->today_work_sec; rest=g_state->today_rest_sec; streak=g_state->current_streak_sec;
         ReleaseSRWLockShared(&g_state->telemetry_lock);
-
-        const auto formatDuration = [](float sec, wchar_t* out, size_t cap) {
-            const int total = sec > 0.0f ? static_cast<int>(sec + 0.5f) : 0;
-            const int hours = total / 3600;
-            const int mins = (total % 3600) / 60;
-            if (hours > 0) {
-                (void)swprintf(out, cap,
-                               EdgeGlow_Text(L"%d 小时 %d 分", L"%d hr %d min"),
-                               hours, mins);
-            } else {
-                (void)swprintf(out, cap,
-                               EdgeGlow_Text(L"%d 分", L"%d min"), mins);
-            }
-        };
-        wchar_t workText[48], restText[48], streakText[48], longestText[48];
-        formatDuration(workSec, workText, 48);
-        formatDuration(restSec, restText, 48);
-        formatDuration(streakSec, streakText, 48);
-        formatDuration(longestSec, longestText, 48);
-        const int poorPct = workSec > 0.0f
-                                ? static_cast<int>(poorSec / workSec * 100.0f + 0.5f)
-                                : 0;
-
-        wchar_t line1[160], line2[160];
-        (void)swprintf(line1, 160,
-                       EdgeGlow_Text(L"累计工作 %ls · 当前连续 %ls · 最长连续 %ls",
-                                     L"Worked %ls · Streak %ls · Best %ls"),
-                       workText, streakText, longestText);
-        (void)swprintf(line2, 160,
-                       EdgeGlow_Text(L"休息 %ls · 提醒 %u 次 · 不良姿态 %d%%",
-                                     L"Rest %ls · Reminders %u · Poor posture %d%%"),
-                       restText, reminders, poorPct);
-        DrawTextRect(g, line1, g_layout.statsLine1, *g_fonts.small, kColorTextSecondary);
-        DrawTextRect(g, line2, g_layout.statsLine2, *g_fonts.small, kColorTextSecondary);
     }
+    float durations[3]={work,rest,streak};
+    const wchar_t* statLabels[3]={EdgeGlow_Text(L"累计工作",L"Worked"),EdgeGlow_Text(L"累计休息",L"Rested"),EdgeGlow_Text(L"连续工作",L"Current streak")};
+    for (int i=0; i<3; ++i) {
+        wchar_t text[48];
+        const int min=std::max(0,static_cast<int>(durations[i]/60));
+        if (min>=60) swprintf(text,48,EdgeGlow_Text(L"%d 小时 %d 分",L"%d hr %d min"),min/60,min%60);
+        else swprintf(text,48,EdgeGlow_Text(L"%d 分钟",L"%d min"),min);
+        DrawCard(g,g_layout.statsCards[i],statLabels[i],text,kColorTextPrimary);
+    }
+    const wchar_t* inference=IsMockBuild()?L"MOCK":
+        runtime==RuntimeStatus::MODEL_ERROR||runtime==RuntimeStatus::INFERENCE_ERROR?EdgeGlow_Text(L"异常",L"Error"):
+        snapshot.last_sample_tick_ms?EdgeGlow_Text(L"正常",L"Ready"):EdgeGlow_Text(L"等待",L"Waiting");
+    wchar_t health[160];
+    swprintf(health,160,EdgeGlow_Text(L"识别 %ls  ·  边缘提示 %ls  ·  仅在本机处理画面",L"Inference %ls  ·  Glow %ls  ·  Camera processed locally"),inference,
+             snapshot.overlay_last_ok?EdgeGlow_Text(L"正常",L"Ready"):EdgeGlow_Text(L"等待",L"Waiting"));
+    DrawTextRect(g,health,g_layout.healthLine,*g_fonts.small,kColorTextSecondary);
+    wchar_t calibrationHelp[160];
+    if (calibStatus==1) swprintf(calibrationHelp,160,EdgeGlow_Text(L"保持舒适坐姿 · 正在采集 %d / 5",L"Sit comfortably · Collecting %d / 5"),snapshot.calibration_samples);
+    else if (calibStatus==2) wcscpy(calibrationHelp,EdgeGlow_Text(L"已保存坐姿基准；调整摄像头位置后请重新校准。",L"Baseline saved. Recalibrate after moving the camera."));
+    else wcscpy(calibrationHelp,EdgeGlow_Text(L"点击“校准”，保持舒适坐姿约 8 秒。",L"Choose Calibrate and sit comfortably for about 8 seconds."));
+    DrawTextRect(g,calibrationHelp,g_layout.calibrationLine,*g_fonts.small,calibStatus==1?kColorYellow:kColorTextMuted);
 
-    // Recent logs
-    DrawTextRect(g, EdgeGlow_Text(L"最近运行日志", L"Recent logs"),
-                 g_layout.logTitle, *g_fonts.section, kColorTextPrimary);
-    LogRecentEntry entries[4] = {};
-    const int entryCount = Log_GetRecentEntries(entries, 4);
-    const float lineHeight = g_layout.logArea.Height / 4.0f;
-    for (int i = 0; i < 4; ++i) {
-        if (i >= entryCount) {
-            break;
+    DrawTextRect(g,EdgeGlow_Text(L"提醒颜色",L"Glow color"),g_layout.reminderTitle,*g_fonts.small,kColorTextSecondary);
+    for (int i=0; i<3; ++i) {
+        const RectF& r=g_layout.swatches[i]; const int rgb=kGlowColors[i];
+        const bool selected=Config_Get()->glow_color_rgb==rgb;
+        if (selected || g_hoverIndex==kHitColorBase+i) DrawRoundRect(g,r,SF(9),selected?kColorTextPrimary:kColorTextMuted,1);
+        FillRoundRect(g,RectF(r.X+SF(6),r.Y+SF(6),r.Width-SF(12),r.Height-SF(12)),SF(5),Color(255,(rgb>>16)&255,(rgb>>8)&255,rgb&255));
+        if (selected) {
+            Pen check(Color(255,20,28,36),SF(1.5f));
+            g.DrawLine(&check,r.X+SF(13),r.Y+SF(16),r.X+SF(16),r.Y+SF(19));
+            g.DrawLine(&check,r.X+SF(16),r.Y+SF(19),r.X+SF(23),r.Y+SF(12));
         }
-        const RectF lineRect(g_layout.logArea.X,
-                             g_layout.logArea.Y + static_cast<float>(i) * lineHeight,
-                             g_layout.logArea.Width, lineHeight);
-        wchar_t timeBuffer[16];
-        swprintf(timeBuffer, 16, L"%02u:%02u:%02u",
-                 entries[i].hour, entries[i].minute, entries[i].second);
-        DrawTextRect(g, timeBuffer,
-                     RectF(lineRect.X, lineRect.Y, SF(68.0f), lineRect.Height),
-                     *g_fonts.log, kColorTextMuted);
-        DrawTextRect(g, entries[i].message,
-                     RectF(lineRect.X + SF(72.0f), lineRect.Y,
-                           lineRect.Width - SF(72.0f), lineRect.Height),
-                     *g_fonts.log, kColorTextSecondary);
+    }
+    BOOL animations=TRUE;
+    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
+    const wchar_t* motionText=!animations?EdgeGlow_Text(L"静态提醒 · 跟随系统",L"Static glow · system setting"):
+        Config_Get()->glow_motion?EdgeGlow_Text(L"缓慢呼吸  ·  点击切换",L"Slow pulse · click to switch"):
+                                 EdgeGlow_Text(L"静态提醒  ·  点击切换",L"Static glow · click to switch");
+    FillRoundRect(g,g_layout.motionButton,SF(9),g_hoverIndex==kHitMotion?kColorCardHover:kColorCard);
+    DrawTextRect(g,motionText,g_layout.motionButton,*g_fonts.small,kColorTextPrimary,StringAlignmentCenter,StringAlignmentCenter);
+    DrawTextRect(g,EdgeGlow_Text(L"记录",L"Log"),g_layout.logTitle,*g_fonts.section,kColorTextPrimary);
+    DrawTextRect(g,EdgeGlow_Text(L"可选择复制 · 滚动查看",L"Select to copy · Scroll for more"),g_layout.logTitle,*g_fonts.log,kColorTextMuted,StringAlignmentFar);
+    FillRoundRect(g,g_layout.logArea,SF(10),Color(255,22,28,37));
+    DrawRoundRect(g,g_layout.logArea,SF(10),kColorCardBorder,1);
+    const wchar_t* chipLabels[6]={EdgeGlow_Text(L"导出诊断",L"Export"),EdgeGlow_Text(L"日志文件",L"Log files"),EdgeGlow_Text(L"画面预览",L"Camera"),nullptr,EdgeGlow_Text(L"支持",L"Support"),L"GitHub"};
+    wchar_t level[32]; swprintf(level,32,L"%ls",Log_GetLevelName());
+    for (int i=0; i<6; ++i) {
+        if (g_hoverIndex==kHitChipBase+i) FillRoundRect(g,g_layout.chips[i],SF(8),kColorCardHover);
+        DrawTextRect(g,i==3?level:chipLabels[i],g_layout.chips[i],*g_fonts.chip,kColorTextSecondary,StringAlignmentCenter,StringAlignmentCenter);
     }
 }
 
@@ -887,10 +650,10 @@ bool CreatePanelResources()
     }
 
     g_fonts.title = MakeFont(20, FontStyleBold);
-    g_fonts.score = MakeFont(38, FontStyleBold);
+    g_fonts.score = MakeFont(32, FontStyleBold);
     g_fonts.section = MakeFont(15, FontStyleBold);
-    g_fonts.cardLabel = MakeFont(11, FontStyleRegular);
-    g_fonts.cardValue = MakeFont(16, FontStyleBold);
+    g_fonts.cardLabel = MakeFont(12, FontStyleRegular);
+    g_fonts.cardValue = MakeFont(15, FontStyleBold);
     g_fonts.button = MakeFont(13, FontStyleRegular);
     g_fonts.small = MakeFont(13, FontStyleRegular);
     g_fonts.pill = MakeFont(11, FontStyleBold);
@@ -901,6 +664,9 @@ bool CreatePanelResources()
 
 void DestroyPanelResources()
 {
+    if (g_logFont) { DeleteObject(g_logFont); g_logFont=nullptr; }
+    if (g_logBrush) { DeleteObject(g_logBrush); g_logBrush=nullptr; }
+    g_logText.clear();
     delete g_fonts.title;      g_fonts.title = nullptr;
     delete g_fonts.score;      g_fonts.score = nullptr;
     delete g_fonts.section;    g_fonts.section = nullptr;
@@ -944,6 +710,19 @@ void HandleHit(int index)
         ShowWindow(g_hwnd, SW_HIDE);
         return;
     }
+    if (hit.kind == HitKind::Command && (hit.command==kMotionCommand || (hit.command>=kColorBaseCommand && hit.command<kColorBaseCommand+3))) {
+        const auto* config=Config_Get();
+        const bool motion=hit.command==kMotionCommand ? !config->glow_motion : config->glow_motion;
+        const int color=hit.command==kMotionCommand ? config->glow_color_rgb : kGlowColors[hit.command-kColorBaseCommand];
+        if (Config_SaveGlow(color,motion)) {
+            LOG_INFO(L"%ls", EdgeGlow_Text(L"提醒外观已更新",L"Glow appearance updated"));
+            PostMessageW(g_commandTarget,EG_OVERLAY_REFRESH_MESSAGE,0,0);
+        } else {
+            LOG_WARN(L"%ls", EdgeGlow_Text(L"提醒设置保存失败",L"Could not save glow settings"));
+        }
+        InvalidateRect(g_hwnd,nullptr,FALSE);
+        return;
+    }
     if (hit.kind == HitKind::Command && g_commandTarget != nullptr) {
         UINT command = hit.command;
         if (command == kPauseToggleCommand) {
@@ -953,9 +732,26 @@ void HandleHit(int index)
     }
 }
 
+LRESULT CALLBACK LogWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message==WM_KEYDOWN && wParam==VK_ESCAPE) { ShowWindow(g_hwnd,SW_HIDE); return 0; }
+    if (message==WM_KEYDOWN && wParam=='A' && (GetKeyState(VK_CONTROL)&0x8000)) {
+        SendMessageW(hwnd,EM_SETSEL,0,-1); return 0;
+    }
+    return CallWindowProcW(g_logProc,hwnd,message,wParam,lParam);
+}
+
 LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message) {
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT:
+        if (reinterpret_cast<HWND>(lParam)==g_logEdit) {
+            SetTextColor(reinterpret_cast<HDC>(wParam),RGB(185,195,209));
+            SetBkColor(reinterpret_cast<HDC>(wParam),RGB(22,28,37));
+            return reinterpret_cast<LRESULT>(g_logBrush);
+        }
+        break;
     case WM_ERASEBKGND:
         return 1;
 
@@ -1003,12 +799,14 @@ LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
 
     case WM_TIMER:
         if (wParam == kPanelTimerId) {
+            UpdateRecentLogs();
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
 
     case WM_SHOWWINDOW:
         if (wParam != 0) {
+            UpdateRecentLogs();
             if (!g_timerActive) {
                 (void)SetTimer(hwnd, kPanelTimerId, kPanelTimerMs, nullptr);
                 g_timerActive = true;
@@ -1088,6 +886,7 @@ LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
             (void)KillTimer(hwnd, kPanelTimerId);
             g_timerActive = false;
         }
+        g_logEdit=nullptr;
         DestroyPanelResources();
         g_hwnd = nullptr;
         return 0;
@@ -1156,10 +955,10 @@ bool StatusWindow_Init(HINSTANCE hInstance, SharedState* state, HWND commandTarg
     const int x = workArea.left + ((workArea.right - workArea.left) - width) / 2;
     const int y = workArea.top + ((workArea.bottom - workArea.top) - height) / 2;
 
-    g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kStatusClass,
-                             EdgeGlow_Text(L"EdgeGlow 状态与调试面板",
-                                           L"EdgeGlow status and diagnostics"),
-                             WS_POPUP, x, y, width, height,
+    g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, kStatusClass,
+                             EdgeGlow_Text(L"EdgeGlow 状态",
+                                           L"EdgeGlow Status"),
+                             WS_POPUP | WS_CLIPCHILDREN, x, y, width, height,
                              nullptr, nullptr, hInstance, nullptr);
     if (g_hwnd == nullptr) {
         LOG_ERROR(L"StatusWindow: CreateWindowExW failed");
@@ -1167,6 +966,17 @@ bool StatusWindow_Init(HINSTANCE hInstance, SharedState* state, HWND commandTarg
         return false;
     }
 
+    g_logFont=CreateFontW(-S(12),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
+    g_logBrush=CreateSolidBrush(RGB(22,28,37));
+    g_logEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,
+                            0,0,1,1,g_hwnd,reinterpret_cast<HMENU>(100),hInstance,nullptr);
+    if (!g_logEdit || !g_logFont || !g_logBrush) {
+        LOG_ERROR(L"Failed to create log view");
+        StatusWindow_Shutdown(); return false;
+    }
+    SendMessageW(g_logEdit,WM_SETFONT,reinterpret_cast<WPARAM>(g_logFont),TRUE);
+    SendMessageW(g_logEdit,EM_SETLIMITTEXT,32768,0);
+    g_logProc=reinterpret_cast<WNDPROC>(SetWindowLongPtrW(g_logEdit,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(LogWndProc)));
     BuildLayout(width, height);
     const int radius = S(16);
     HRGN region = CreateRoundRectRgn(0, 0, width + 1, height + 1,
@@ -1174,7 +984,7 @@ bool StatusWindow_Init(HINSTANCE hInstance, SharedState* state, HWND commandTarg
     if (region != nullptr) {
         (void)SetWindowRgn(g_hwnd, region, TRUE);
     }
-    LOG_INFO(L"Status window created (scale=%.2f)", g_scale);
+    LOG_DEBUG(L"Status window created (scale=%.2f)", g_scale);
     return true;
 }
 

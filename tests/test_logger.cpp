@@ -260,3 +260,16 @@ TEST_CASE(Logger_WriteAfterShutdownDoesNotCreateFile)
     Log_Init();
     CHECK_TRUE(DirectoryExists(Log_GetDirectory()));
 }
+
+TEST_CASE(Logger_LongMessageRetainsTail)
+{
+    Log_Init();
+    Log_SetLevel(LOG_LEVEL_INFO);
+    std::wstring message(850,L'x');
+    message+=L" visible-tail-12345";
+    Log_Write(LOG_LEVEL_INFO,L"%ls",message.c_str());
+    LogRecentEntry entry={};
+    REQUIRE(Log_GetRecentEntries(&entry,1)==1);
+    CHECK_WSTREQ(entry.message,message.c_str());
+    CHECK_WSCONTAINS(entry.message,L"visible-tail-12345");
+}

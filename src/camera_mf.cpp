@@ -129,7 +129,7 @@ bool Camera_InitSubsystem() {
     }
 
     g_mfInitialized = true;
-    LOG_INFO(L"Camera subsystem initialized (com=%d mf=%d)",
+    LOG_DEBUG(L"Camera subsystem initialized (com=%d mf=%d)",
              g_comInitialized ? 1 : 0, g_mfInitialized ? 1 : 0);
     return true;
 }
@@ -244,7 +244,7 @@ CaptureStatus CaptureSession(CaptureFrame* frames, int frame_count, unsigned hol
             negotiated = true;
         } else {
             g_rgb24Unavailable = true;
-            LOG_WARN(L"Camera RGB24 negotiation failed hr=0x%08lX; using native media type fallback",
+            LOG_DEBUG(L"Camera RGB24 negotiation failed hr=0x%08lX; using native media type fallback",
                      (unsigned long)hr);
             SafeRelease(&pType);
         }

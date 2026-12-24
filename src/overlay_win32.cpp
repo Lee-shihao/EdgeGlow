@@ -21,6 +21,10 @@ struct MonitorOverlay {
     void* pBits = nullptr;
     int width = 0;
     int height = 0;
+    int lastBorder = -1;
+    DWORD lastColor = 0;
+    bool lastSolid = false;
+    bool rendered = false;
 };
 
 std::vector<MonitorOverlay> g_overlays;
@@ -53,6 +57,7 @@ void ReleaseSurface(MonitorOverlay& ov)
     ov.hBmp = nullptr;
     ov.hOldBmp = nullptr;
     ov.pBits = nullptr;
+    ov.rendered = false;
     ov.width = 0;
     ov.height = 0;
 }
@@ -185,6 +190,10 @@ bool RenderMonitor(MonitorOverlay& ov, int borderW, BYTE edgeAlpha,
     if (w <= 0 || h <= 0) {
         return false;
     }
+    const DWORD color = (static_cast<DWORD>(edgeAlpha) << 24) |
+                        (static_cast<DWORD>(r) << 16) | (static_cast<DWORD>(g) << 8) | b;
+    if (ov.rendered && ov.lastBorder == borderW && ov.lastColor == color && ov.lastSolid == solid)
+        return true;
 
     if (!OverlayFillEdgeBands(static_cast<uint32_t*>(ov.pBits), w, h, borderW,
                               edgeAlpha, r, g, b, solid)) {
@@ -212,6 +221,10 @@ bool RenderMonitor(MonitorOverlay& ov, int borderW, BYTE edgeAlpha,
         LogOverlayFailure(L"Overlay UpdateLayeredWindow", error);
         return false;
     }
+    ov.rendered = true;
+    ov.lastBorder = borderW;
+    ov.lastColor = color;
+    ov.lastSolid = solid;
     return true;
 }
 
@@ -233,7 +246,7 @@ bool Overlay_Init(HINSTANCE hInstance)
         g_classRegistered = true;
     }
     Overlay_RebuildMonitors(hInstance);
-    LOG_INFO(L"Overlay initialized: monitors=%d", static_cast<int>(g_overlays.size()));
+    LOG_DEBUG(L"Overlay initialized: monitors=%d", static_cast<int>(g_overlays.size()));
     return !g_overlays.empty();
 }
 
@@ -245,7 +258,7 @@ void Overlay_RebuildMonitors(HINSTANCE hInstance)
         Log_Win32Error(LOG_LEVEL_ERROR, L"Overlay EnumDisplayMonitors", GetLastError());
     }
     g_currentlyVisible = false;
-    LOG_INFO(L"Overlay monitors rebuilt: count=%d", static_cast<int>(g_overlays.size()));
+    LOG_DEBUG(L"Overlay monitors rebuilt: count=%d", static_cast<int>(g_overlays.size()));
 }
 
 void Overlay_Shutdown()

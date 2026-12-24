@@ -26,10 +26,11 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     REQUIRE(cfg != nullptr);
     CHECK_EQ(cfg->sample_interval_sec, 5);
     CHECK_EQ(cfg->log_level, 2);
-    CHECK_EQ(cfg->glow_color_rgb, 15412525);
-    CHECK_EQ(cfg->min_width_px, 20);
-    CHECK_EQ(cfg->max_width_px, 48);
-    CHECK_EQ(cfg->max_alpha, 210);
+    CHECK_EQ(cfg->glow_color_rgb, 15239543);
+    CHECK_EQ(cfg->min_width_px, 12);
+    CHECK_EQ(cfg->max_width_px, 28);
+    CHECK_EQ(cfg->max_alpha, 120);
+    CHECK_TRUE(cfg->glow_motion);
     CHECK_FALSE(cfg->has_baseline);
     CHECK_NEAR(cfg->base_shoulder_width, 0.0f, 1e-6f);
     CHECK_NEAR(cfg->base_neck_dy, 0.0f, 1e-6f);
@@ -40,10 +41,10 @@ TEST_CASE(Config_DefaultsAndWriteAll)
     const std::string bytes = ReadFileBytes(ExeIniPath());
     CHECK_SCONTAINS(bytes, "SampleIntervalSec=5");
     CHECK_SCONTAINS(bytes, "LogLevel=2");
-    CHECK_SCONTAINS(bytes, "GlowColorRGB=15412525");
-    CHECK_SCONTAINS(bytes, "MinWidthPx=20");
-    CHECK_SCONTAINS(bytes, "MaxWidthPx=48");
-    CHECK_SCONTAINS(bytes, "MaxAlpha=210");
+    CHECK_SCONTAINS(bytes, "GlowColorRGB=15239543");
+    CHECK_SCONTAINS(bytes, "MinWidthPx=12");
+    CHECK_SCONTAINS(bytes, "MaxWidthPx=28");
+    CHECK_SCONTAINS(bytes, "MaxAlpha=120");
     CHECK_SCONTAINS(bytes, "HasBaseline=0");
 
     // Also covers the has_baseline == true branch of Config_WriteAll.
@@ -272,4 +273,23 @@ TEST_CASE(Config_WriteFailureAfterLoggerShutdown)
     Log_Init();
     DeleteDirectoryIfExists(ExeIniPath());
     DeleteDirectoryIfExists(FallbackIniPath());
+}
+
+TEST_CASE(Config_GlowPreferencesPersist)
+{
+    ClearConfigFiles();
+    Config_Init();
+    CHECK_TRUE(Config_SaveGlow(0x6BBDB4,false));
+    CHECK_EQ(Config_Get()->glow_color_rgb,0x6BBDB4);
+    CHECK_FALSE(Config_Get()->glow_motion);
+    Config_Init();
+    CHECK_EQ(Config_Get()->glow_color_rgb,0x6BBDB4);
+    CHECK_FALSE(Config_Get()->glow_motion);
+    CHECK_FALSE(Config_SaveGlow(-1,true));
+    CHECK_FALSE(Config_SaveGlow(0x1000000,true));
+    CHECK_FALSE(Config_Get()->glow_motion);
+    CHECK_TRUE(Config_SaveGlow(0xE88977,true));
+    Config_Init();
+    CHECK_TRUE(Config_Get()->glow_motion);
+    CHECK_EQ(Config_Get()->glow_color_rgb,0xE88977);
 }
