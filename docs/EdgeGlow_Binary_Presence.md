@@ -1,7 +1,7 @@
 # EdgeGlow 在位判定二值化：实测证据、逻辑与实现记录
 
 - 记录日期：2026-12-25
-- 适用范围：当前 `v1.2.2` + 二值在位判定实现（`src/presence.c`、`src/fatigue_fsm.c`、`src/main.cpp` 等）
+- 适用范围：自 `v1.3.0` 起的二值在位判定实现（`src/presence.c`、`src/fatigue_fsm.c`、`src/main.cpp` 等）
 - 用途：后续修改判定阈值、状态机或恢复逻辑时，作为行为基线与实测证据。
 
 ---

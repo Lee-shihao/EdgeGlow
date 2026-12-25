@@ -5,7 +5,7 @@
 EdgeGlow 是一款 Windows 桌面久坐与姿态提醒工具。它在本地读取摄像头画面并结合 ONNX Runtime 姿态检测，在连续工作或姿态不良时通过屏幕边缘柔和提示提醒休息。
 
 **平台：** Windows 10 / 11 x64  
-**当前版本：** 1.2.2
+**当前版本：** 1.3.0
 
 **许可证：** [MIT](LICENSE)
 
@@ -25,8 +25,8 @@ EdgeGlow 是一款 Windows 桌面久坐与姿态提醒工具。它在本地读�
 
 从 [GitHub Releases](https://github.com/Lee-shihao/EdgeGlow/releases) 下载最新 Windows 版本：
 
-- `EdgeGlow-Setup-1.2.2.exe`：标准安装版
-- `EdgeGlow-Portable-1.2.2.exe`：免安装便携版
+- `EdgeGlow-Setup-1.3.0.exe`：标准安装版
+- `EdgeGlow-Portable-1.3.0.exe`：免安装便携版
 
 ## 快速开始
 
@@ -89,3 +89,4 @@ EdgeGlow 免费开源，捐赠完全自愿：
 - [在位判定二值化：证据与逻辑](docs/EdgeGlow_Binary_Presence.md)
 - [v1.2.1 变更](docs/EdgeGlow_v1.2.1_changes.md)
 - [v1.2.2 变更](docs/EdgeGlow_v1.2.2_changes.md)
+- [v1.3.0 变更](docs/EdgeGlow_v1.3.0_changes.md)

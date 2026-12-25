@@ -5,7 +5,7 @@
 EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and poor posture. It uses a local camera and ONNX Runtime to detect posture, then provides gentle reminders through a screen-edge glow.
 
 **Platform:** Windows 10 / 11 x64  
-**Current release:** 1.2.2
+**Current release:** 1.3.0
 
 **License:** [MIT](LICENSE)
 
@@ -25,8 +25,8 @@ EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and 
 
 Download the latest Windows release from [GitHub Releases](https://github.com/Lee-shihao/EdgeGlow/releases).
 
-- `EdgeGlow-Setup-1.2.2.exe`: standard installation
-- `EdgeGlow-Portable-1.2.2.exe`: no-install portable edition
+- `EdgeGlow-Setup-1.3.0.exe`: standard installation
+- `EdgeGlow-Portable-1.3.0.exe`: no-install portable edition
 
 ## Quick start
 
@@ -88,3 +88,4 @@ EdgeGlow is free and open source. Donations are optional:
 - [Binary presence decision and evidence](docs/EdgeGlow_Binary_Presence.md)
 - [v1.2.1 changes](docs/EdgeGlow_v1.2.1_changes.md)
 - [v1.2.2 changes](docs/EdgeGlow_v1.2.2_changes.md)
+- [v1.3.0 changes](docs/EdgeGlow_v1.3.0_changes.md)
