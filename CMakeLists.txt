@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(EdgeGlow
-    VERSION 1.3.0
+    VERSION 1.3.1
     DESCRIPTION "Windows native ambient edge-glow sedentary reminder"
     LANGUAGES C CXX)
 

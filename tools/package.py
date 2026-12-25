@@ -51,7 +51,7 @@ def read_version(root: Path) -> str:
     for line in header.splitlines():
         if line.strip().startswith("#define EDGEGLOW_VERSION_TEXT"):
             return line.split()[-1].strip('"L')
-    return "1.3.0"
+    return "1.3.1"
 
 
 def find_source_dll(name: str, bin_dir: Path, root: Path) -> Path | None:

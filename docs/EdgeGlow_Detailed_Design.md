@@ -2,8 +2,8 @@
 
 - 目标平台：Windows 10 / 11 x64
 - 语言/技术栈：C11 / C++17，Win32 API，Media Foundation，GDI+，ONNX Runtime C API，WinHTTP（更新检查与后台下载）
-- 版本对应：v1.3.0 + 二值在位判定 + 可选更新检查（2026-12-25）
-- 说明：本文描述**当前代码行为**，与源码不一致时以源码为准；历史版本变更见 `docs/EdgeGlow_v1.2.1_changes.md`、`docs/EdgeGlow_v1.2.2_changes.md`、`docs/EdgeGlow_v1.3.0_changes.md`。
+- 版本对应：v1.3.1 + 二值在位判定 + 后台自动更新 + 可配置节律（2026-12-25）
+- 说明：本文描述**当前代码行为**，与源码不一致时以源码为准；历史版本变更见 `docs/EdgeGlow_v1.2.1_changes.md`、`docs/EdgeGlow_v1.2.2_changes.md`、`docs/EdgeGlow_v1.3.0_changes.md`、`docs/EdgeGlow_v1.3.1_changes.md`。
 
 ---
 
@@ -125,3 +125,4 @@ cmake --build build-real --target test
 - `docs/EdgeGlow_v1.2.1_changes.md`：v1.2.1 变更与验证记录
 - `docs/EdgeGlow_v1.2.2_changes.md`：v1.2.2 界面、启动与提醒变更记录
 - `docs/EdgeGlow_v1.3.0_changes.md`：v1.3.0 二值在位判定、区间结算与可选更新检查变更记录
+- `docs/EdgeGlow_v1.3.1_changes.md`：v1.3.1 后台自动更新、可配置节律与日志自绘滚动条变更记录
