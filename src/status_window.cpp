@@ -515,8 +515,8 @@ void Render(Graphics& g, int width, int height)
     if (paused) wcscpy(hero, EdgeGlow_Text(L"提醒已暂停", L"Reminders paused"));
     else if (appState==AppState::AWAY_RESTING) wcscpy(hero, EdgeGlow_Text(L"休息一下，慢慢恢复", L"Take a moment to recharge"));
     else if (g_state && g_state->reminder_active.load()) wcscpy(hero, EdgeGlow_Text(L"该起身活动一下了", L"Time to take a break"));
-    else if (appState==AppState::UNKNOWN || runtime!=RuntimeStatus::RUNNING)
-        wcscpy(hero, EdgeGlow_Text(L"等待可靠的观测", L"Waiting for a clear view"));
+    else if (runtime!=RuntimeStatus::RUNNING)
+        wcscpy(hero, EdgeGlow_Text(L"摄像头暂不可用", L"Camera unavailable"));
     else swprintf(hero, 96, EdgeGlow_Text(L"距休息约 %d 分钟", L"About %d min until a break"), minutes);
     DrawTextRect(g, hero, g_layout.scoreText, *g_fonts.score, kColorTextPrimary);
     swprintf(detail, 160, EdgeGlow_Text(L"工作负荷 %.0f / 100  ·  %d 分钟工作 / %d 分钟休息", L"Work load %.0f / 100  ·  %d min work / %d min rest"),

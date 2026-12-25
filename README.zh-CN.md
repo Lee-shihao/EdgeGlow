@@ -18,6 +18,7 @@ EdgeGlow 是一款 Windows 桌面久坐与姿态提醒工具。它在本地读�
 - 原生深色 Windows 界面
 - 当日工作与休息统计
 - 摄像头画面仅在本地处理，不上传
+- 可选的版本更新检查（默认关闭，仅查询 GitHub Releases）
 - 提供安装版与便携版
 
 ## 下载
@@ -40,6 +41,8 @@ EdgeGlow 是一款 Windows 桌面久坐与姿态提醒工具。它在本地读�
 ## 隐私
 
 EdgeGlow 在本地处理摄像头采样，不上传画面。默认不保存画面；仅当为排查问题将日志级别切到 DEBUG 或 TRACE 时，会把 192×192 的判定输入帧以 PPM 文件保存在 `%LOCALAPPDATA%\EdgeGlow\logs\presence\`（滚动保留最多 200 帧），切回 INFO 即停止保存。日志保存在当前 Windows 用户的本地应用数据目录；配置优先保存在程序目录，无法写入时回退到本地应用数据目录。
+
+自动检查更新默认关闭。在托盘菜单开启后，EdgeGlow 每 24 小时仅向 GitHub Releases API 发起一次 HTTPS 请求读取最新版本号，不发送任何摄像头画面、使用数据或设备标识；新版本由你从官方 GitHub Release 页面下载安装。
 
 ## 源码构建
 
@@ -83,4 +86,6 @@ EdgeGlow 免费开源，捐赠完全自愿：
 
 - [English README](README.md)
 - [详细设计](docs/EdgeGlow_Detailed_Design.md)
-- [项目计划](docs/EdgeGlow_Windows_Native_Project_Plan.md)
+- [在位判定二值化：证据与逻辑](docs/EdgeGlow_Binary_Presence.md)
+- [v1.2.1 变更](docs/EdgeGlow_v1.2.1_changes.md)
+- [v1.2.2 变更](docs/EdgeGlow_v1.2.2_changes.md)

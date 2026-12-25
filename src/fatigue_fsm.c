@@ -8,8 +8,8 @@ void FatigueFSM_Init(FatigueFSM* fsm, float work, float rest)
     memset(fsm, 0, sizeof(*fsm));
     fsm->work_duration_sec = isfinite(work) && work > 1.0f ? work : EG_WORK_DURATION_SEC;
     fsm->rest_duration_sec = isfinite(rest) && rest > 1.0f ? rest : EG_REST_DURATION_SEC;
-    fsm->presence = fsm->interval_presence = PRESENCE_UNKNOWN;
-    fsm->last_state = FSM_UNKNOWN;
+    fsm->presence = fsm->interval_presence = PRESENCE_ABSENT;
+    fsm->last_state = FSM_AWAY_RESTING;
 }
 void FatigueFSM_Reset(FatigueFSM* fsm)
 {
@@ -24,16 +24,17 @@ void FatigueFSM_SetScore(FatigueFSM* fsm, float score)
 }
 float FatigueFSM_GetScore(const FatigueFSM* fsm) { return fsm ? fsm->load.work_load : 0.0f; }
 const WorkLoad* FatigueFSM_GetLoad(const FatigueFSM* fsm) { return fsm ? &fsm->load : NULL; }
-PresenceState FatigueFSM_GetPresence(const FatigueFSM* fsm) { return fsm ? fsm->presence : PRESENCE_UNKNOWN; }
+PresenceState FatigueFSM_GetPresence(const FatigueFSM* fsm) { return fsm ? fsm->presence : PRESENCE_ABSENT; }
 void FatigueFSM_InvalidateObservation(FatigueFSM* fsm)
 {
     if (!fsm) return;
-    fsm->presence = fsm->interval_presence = PRESENCE_UNKNOWN;
-    fsm->last_evidence = PRESENCE_EVIDENCE_NONE;
+    fsm->presence = fsm->interval_presence = PRESENCE_ABSENT;
+    fsm->last_evidence = PRESENCE_EVIDENCE_ABSENT;
     fsm->present_sample_count = fsm->away_sample_count = 0;
     fsm->candidate_elapsed_sec = fsm->away_elapsed_sec = fsm->interval_sec = 0.0f;
+    fsm->settled = false;
     fsm->has_observation = false;
-    fsm->last_state = FSM_UNKNOWN;
+    fsm->last_state = FSM_AWAY_RESTING;
     fsm->load.reminder_fired = false;
     memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
 }
@@ -41,18 +42,18 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceEvidence evidence,
                        const PostureFlags* posture, float dt, FsmState* out_state)
 {
     if (!fsm || !out_state || !isfinite(dt) || dt < 0.0f ||
-        evidence < PRESENCE_EVIDENCE_NONE || evidence > PRESENCE_EVIDENCE_ABSENT) return false;
+        evidence < PRESENCE_EVIDENCE_PRESENT || evidence > PRESENCE_EVIDENCE_ABSENT) return false;
     const bool continuous = fsm->has_observation && dt > 0.0f && dt <= EG_OBSERVATION_MAX_GAP_SEC;
-    const bool same = continuous && evidence != PRESENCE_EVIDENCE_NONE && evidence == fsm->last_evidence;
-    fsm->interval_presence = PRESENCE_UNKNOWN;
-    fsm->interval_sec = fsm->has_observation ? dt : 0.0f;
+    const bool same = continuous && evidence == fsm->last_evidence;
+    fsm->interval_presence = PRESENCE_ABSENT;
+    fsm->interval_sec = 0.0f;
+    fsm->settled = false;
     fsm->load.reminder_fired = false;
     memset(&fsm->last_flags, 0, sizeof(fsm->last_flags));
     // 区间两端必须是同类可靠观测；首帧、边界和长缺口不生成工作或休息。
     if (!same) {
         fsm->present_sample_count = fsm->away_sample_count = 0;
         fsm->candidate_elapsed_sec = 0.0f;
-        fsm->presence = PRESENCE_UNKNOWN;
         fsm->away_elapsed_sec = 0.0f;
     } else {
         fsm->candidate_elapsed_sec = fminf(EG_PRESENCE_CONFIRM_SEC,
@@ -61,18 +62,27 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceEvidence evidence,
     if (evidence == PRESENCE_EVIDENCE_PRESENT) {
         if (fsm->present_sample_count < EG_RETURN_CONFIRM_SAMPLES) ++fsm->present_sample_count;
         if (same && fsm->present_sample_count >= EG_RETURN_CONFIRM_SAMPLES &&
-            fsm->candidate_elapsed_sec >= EG_PRESENCE_CONFIRM_SEC)
+            fsm->candidate_elapsed_sec >= EG_PRESENCE_CONFIRM_SEC) {
             fsm->presence = fsm->interval_presence = PRESENCE_PRESENT;
-    } else if (evidence == PRESENCE_EVIDENCE_ABSENT) {
+            fsm->interval_sec = dt;
+            fsm->settled = true;
+        }
+    } else {
         if (fsm->away_sample_count < EG_AWAY_CONFIRM_SAMPLES) ++fsm->away_sample_count;
         if (same && fsm->away_sample_count >= EG_AWAY_CONFIRM_SAMPLES &&
-            fsm->candidate_elapsed_sec >= EG_PRESENCE_CONFIRM_SEC)
+            fsm->candidate_elapsed_sec >= EG_PRESENCE_CONFIRM_SEC) {
             fsm->presence = fsm->interval_presence = PRESENCE_ABSENT;
+            fsm->interval_sec = dt;
+            fsm->settled = true;
+        }
     }
     fsm->has_observation = true;
     fsm->last_evidence = evidence;
-    fsm->last_state = FSM_UNKNOWN;
-    if (fsm->interval_presence == PRESENCE_PRESENT) {
+    // 未结算帧沿用已确认的 presence 作为展示状态，不输出 UNKNOWN，也不累加负荷。
+    if (!fsm->settled) {
+        fsm->last_state = fsm->presence == PRESENCE_PRESENT
+                              ? FSM_NORMAL_WORK : FSM_AWAY_RESTING;
+    } else if (fsm->interval_presence == PRESENCE_PRESENT) {
         fsm->load.work_load += (100.0 / fsm->work_duration_sec) * dt;
         fsm->away_elapsed_sec = 0.0f;
         fsm->last_state = FSM_NORMAL_WORK;
@@ -87,7 +97,7 @@ bool FatigueFSM_Update(FatigueFSM* fsm, PresenceEvidence evidence,
                 if (posture->static_posture) fsm->last_state = FSM_LOW_ACTIVITY;
             }
         }
-    } else if (fsm->interval_presence == PRESENCE_ABSENT) {
+    } else {
         fsm->away_elapsed_sec += dt;
         fsm->load.work_load = nonnegative(fsm->load.work_load - (100.0 / fsm->rest_duration_sec) * dt);
         fsm->load.posture_load = nonnegative(fsm->load.posture_load - (100.0 / fsm->rest_duration_sec) * dt);

@@ -17,7 +17,7 @@ static void report(const uint8_t* rgb, float luma, const CaptureTransform& trans
     const bool ok=Inference_Run(rgb,kp,nullptr);
     const bool geometry=ok && Camera_NormalizeKeypoints(kp,transform);
     auto r=Presence_Evaluate(kp);
-    if(!geometry || !Presence_ImageUsable(luma)) r.evidence=PRESENCE_EVIDENCE_NONE;
+    if(!geometry || !Presence_ImageUsable(luma)) r.evidence=PRESENCE_EVIDENCE_ABSENT;
     std::printf("inferred=%d luma=%.1f evidence=%d score=%.3f geometry=%d\n",
                 ok,luma,r.evidence,r.confidence,r.geometry_ok);
 }
@@ -59,7 +59,7 @@ int main(int argc,char** argv)
             luma/=192*108;
             const bool geometry=Camera_NormalizeKeypoints(kp,t);
             auto r=Presence_Evaluate(kp);
-            if(!geometry||!Presence_ImageUsable(static_cast<float>(luma)))r.evidence=PRESENCE_EVIDENCE_NONE;
+            if(!geometry||!Presence_ImageUsable(static_cast<float>(luma)))r.evidence=PRESENCE_EVIDENCE_ABSENT;
             ++total;if(r.evidence==PRESENCE_EVIDENCE_PRESENT)++present;
             else if(r.evidence==PRESENCE_EVIDENCE_ABSENT)++absent;else++unknown;
         }

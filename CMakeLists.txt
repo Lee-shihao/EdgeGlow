@@ -28,6 +28,7 @@ add_executable(EdgeGlow WIN32
     src/tray_win32.cpp
     src/tray_menu.cpp
     src/status_window.cpp
+    src/update_check.cpp
     src/diagnostics.cpp
     src/config.c
     src/presence.c
@@ -98,7 +99,7 @@ endif()
 target_link_libraries(EdgeGlow PRIVATE
     mf mfplat mfreadwrite mfuuid
     gdiplus wtsapi32 shell32 user32 gdi32
-    ole32 oleaut32 uuid
+    ole32 oleaut32 uuid winhttp
 )
 
 set(EDGEGLOW_ONNX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime")
@@ -175,6 +176,7 @@ if(EDGEGLOW_BUILD_TESTS)
         tests/test_work_stats.cpp
         tests/test_camera_quality.cpp
         tests/test_debug_dump.cpp
+        tests/test_update.cpp
         src/presence.c
         src/posture.c
         src/fatigue_fsm.c

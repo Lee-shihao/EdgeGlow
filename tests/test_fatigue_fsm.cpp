@@ -33,26 +33,26 @@ void settle(PostureAnalyzer& a,const PoseDescriptor& p,PostureFlags& f) {
     Posture_Analyze(&a,&p,5,&f);
 }
 }
-TEST_CASE(Presence_PositiveNegativeAndAmbiguousEvidence) {
+TEST_CASE(Presence_BinaryPresentOrAbsent) {
     float kp[17][3];points(kp);auto r=Presence_Evaluate(kp);
     CHECK_EQ((int)r.evidence,(int)PRESENCE_EVIDENCE_PRESENT);
     CHECK_NEAR(r.confidence,.9f,1e-5f);
     points(kp,.14f);CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_ABSENT);
-    points(kp,.34f);CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_NONE);
-    points(kp,.36f);CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_NONE);
-    points(kp);kp[5][1]=.46f;kp[6][1]=.54f;
-    CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_NONE);
-    CHECK_EQ((int)Presence_Evaluate(nullptr).evidence,(int)PRESENCE_EVIDENCE_NONE);
+    points(kp,.34f);CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_ABSENT);
+    points(kp,.36f);CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_ABSENT);
+    points(kp);kp[5][1]=.46f;kp[6][1]=.54f;  // 塌缩肩宽：几何不合格
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_ABSENT);
+    CHECK_EQ((int)Presence_Evaluate(nullptr).evidence,(int)PRESENCE_EVIDENCE_ABSENT);
 }
-TEST_CASE(Presence_OcclusionAndInvalidGeometryNeverProveAbsence) {
+TEST_CASE(Presence_OcclusionToleratedAndInvalidInputAbsent) {
     float kp[17][3];points(kp);kp[5][2]=0;
     CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_PRESENT);
     points(kp);kp[0][2]=kp[3][2]=kp[4][2]=0;
     CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_PRESENT);
     points(kp);kp[0][0]=std::numeric_limits<float>::quiet_NaN();
-    CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_NONE);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_ABSENT);
     points(kp);kp[0][1]=-1;
-    CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_NONE);
+    CHECK_EQ((int)Presence_Evaluate(kp).evidence,(int)PRESENCE_EVIDENCE_ABSENT);
     CHECK_FALSE(Presence_ImageUsable(0));CHECK_FALSE(Presence_ImageUsable(235));
     CHECK_FALSE(Presence_ImageUsable(std::numeric_limits<float>::quiet_NaN()));
     CHECK_TRUE(Presence_ImageUsable(120));
@@ -116,7 +116,7 @@ TEST_CASE(Calibration_InvalidUnstableExpiredAndStaleSamples) {
 }
 TEST_CASE(Fatigue_FirstSampleAndTransitionsDoNotInventTime) {
     FatigueFSM f;FatigueFSM_Init(&f,100,80);WorkStats s{};step(f,PRESENCE_EVIDENCE_PRESENT,0,&s);
-    CHECK_EQ((int)f.presence,(int)PRESENCE_UNKNOWN);CHECK_NEAR(f.load.work_load,0,1e-6f);
+    CHECK_EQ((int)f.presence,(int)PRESENCE_ABSENT);CHECK_NEAR(f.load.work_load,0,1e-6f);
     step(f,PRESENCE_EVIDENCE_PRESENT,5,&s);CHECK_NEAR(f.load.work_load,5,1e-6f);
     CHECK_NEAR(s.work_sec,5,1e-6f);
     step(f,PRESENCE_EVIDENCE_ABSENT,5,&s);CHECK_NEAR(f.load.work_load,5,1e-6f);
@@ -124,11 +124,12 @@ TEST_CASE(Fatigue_FirstSampleAndTransitionsDoNotInventTime) {
     step(f,PRESENCE_EVIDENCE_ABSENT,3,&s);CHECK_NEAR(f.load.work_load,1.25f,1e-6f);
     CHECK_NEAR(s.rest_sec,3,1e-6f);
 }
-TEST_CASE(Fatigue_UnknownNeitherWorksNorRestsAndBreaksConfirmation) {
+TEST_CASE(Fatigue_SwitchAndLongGapDoNotInventTimeAndRecovery) {
     FatigueFSM f;FatigueFSM_Init(&f,100,80);FatigueFSM_SetScore(&f,80);
     step(f,PRESENCE_EVIDENCE_ABSENT,0);step(f,PRESENCE_EVIDENCE_ABSENT,5);
-    float before=f.load.work_load;step(f,PRESENCE_EVIDENCE_NONE,30);
-    CHECK_NEAR(f.load.work_load,before,1e-5f);CHECK_EQ((int)f.presence,(int)PRESENCE_UNKNOWN);
+    float before=f.load.work_load;
+    step(f,PRESENCE_EVIDENCE_PRESENT,5);  // 证据切换帧：不结算，打断确认
+    CHECK_NEAR(f.load.work_load,before,1e-5f);
     step(f,PRESENCE_EVIDENCE_ABSENT,5);CHECK_NEAR(f.load.work_load,before,1e-5f);
     step(f,PRESENCE_EVIDENCE_ABSENT,5);CHECK_TRUE(f.load.work_load<before);
     FatigueFSM_InvalidateObservation(&f);before=f.load.work_load;
@@ -147,7 +148,7 @@ TEST_CASE(Fatigue_TimeBasedConfirmationPreventsRapidDuplicateEvidence) {
     FatigueFSM f;FatigueFSM_Init(&f,100,80);
     step(f,PRESENCE_EVIDENCE_PRESENT,0);
     step(f,PRESENCE_EVIDENCE_PRESENT,1);step(f,PRESENCE_EVIDENCE_PRESENT,1);
-    CHECK_EQ((int)f.presence,(int)PRESENCE_UNKNOWN);
+    CHECK_EQ((int)f.presence,(int)PRESENCE_ABSENT);
     step(f,PRESENCE_EVIDENCE_PRESENT,1);CHECK_EQ((int)f.presence,(int)PRESENCE_PRESENT);
 }
 TEST_CASE(Fatigue_ProductionScheduleAndStatsAcrossAdaptiveRates) {

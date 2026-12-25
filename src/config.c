@@ -153,6 +153,8 @@ void Config_Init(void)
         GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"MaxAlpha", 120, s_ini_path),
         0, 255);
     s_config.glow_motion = GetPrivateProfileIntW(EG_SECTION_OVERLAY, L"Motion", 1, s_ini_path) != 0;
+    s_config.auto_check_update = GetPrivateProfileIntW(
+        EG_SECTION_GENERAL, L"AutoCheckUpdate", 0, s_ini_path) != 0;
 
     s_config.has_baseline = GetPrivateProfileIntW(
         EG_SECTION_CALIBRATION, L"HasBaseline", 0, s_ini_path) != 0;
@@ -197,6 +199,7 @@ bool Config_WriteAll(void)
 
     if (!write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec)) ok = false;
     if (!write_int(EG_SECTION_GENERAL, L"LogLevel", s_config.log_level)) ok = false;
+    if (!write_int(EG_SECTION_GENERAL, L"AutoCheckUpdate", s_config.auto_check_update ? 1 : 0)) ok = false;
 
     if (!write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", s_config.glow_color_rgb)) ok = false;
     if (!write_int(EG_SECTION_OVERLAY, L"MinWidthPx", s_config.min_width_px)) ok = false;
@@ -264,5 +267,14 @@ bool Config_SaveGlow(int color_rgb, bool motion)
         !write_int(EG_SECTION_OVERLAY, L"Motion", motion ? 1 : 0)) return false;
     s_config.glow_color_rgb = color_rgb;
     s_config.glow_motion = motion;
+    return true;
+}
+
+bool Config_SaveAutoCheckUpdate(bool enabled)
+{
+    if (!write_int(EG_SECTION_GENERAL, L"AutoCheckUpdate", enabled ? 1 : 0)) {
+        return false;
+    }
+    s_config.auto_check_update = enabled;
     return true;
 }

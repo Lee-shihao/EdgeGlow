@@ -55,7 +55,7 @@ struct Telemetry {
     float center_y = 0.0f;
     float avg_confidence = 0.0f;
     bool present = false;
-    int presence_state = 2;          // PresenceState 枚举值，初始 UNKNOWN
+    int presence_state = 1;          // PresenceState 枚举值，初始 ABSENT
     float presence_confidence = 0.0f;
     bool pose_usable = false;
     bool leaning = false;

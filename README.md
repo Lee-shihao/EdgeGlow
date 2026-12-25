@@ -18,6 +18,7 @@ EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and 
 - Dark native Windows interface
 - Daily work and rest statistics
 - Local-only processing: camera frames are not uploaded
+- Optional version update check (off by default, GitHub Releases only)
 - Installer and portable editions
 
 ## Download
@@ -39,6 +40,8 @@ The app automatically uses English or Simplified Chinese based on the Windows us
 ## Privacy
 
 EdgeGlow processes camera samples locally. Images are never uploaded. By default frames are not saved. When the log level is set to DEBUG or TRACE for troubleshooting, the 192x192 analysis frames are saved locally as PPM files (up to 200 rolling files) under `%LOCALAPPDATA%\EdgeGlow\logs\presence\`; returning the log level to INFO stops saving. Logs remain under the current user's local application data directory. Configuration is stored beside the executable, falling back to local application data when that directory is not writable.
+
+Automatic update checks are off by default. When enabled from the tray menu, EdgeGlow makes one HTTPS request to the GitHub Releases API every 24 hours to read only the latest version tag; no camera frames, usage data, or device identifiers are sent. New versions are downloaded and installed by you from the official GitHub Release page.
 
 ## Build
 
@@ -82,4 +85,6 @@ EdgeGlow is free and open source. Donations are optional:
 
 - [Chinese README](README.zh-CN.md)
 - [Detailed design](docs/EdgeGlow_Detailed_Design.md)
-- [Project plan](docs/EdgeGlow_Windows_Native_Project_Plan.md)
+- [Binary presence decision and evidence](docs/EdgeGlow_Binary_Presence.md)
+- [v1.2.1 changes](docs/EdgeGlow_v1.2.1_changes.md)
+- [v1.2.2 changes](docs/EdgeGlow_v1.2.2_changes.md)

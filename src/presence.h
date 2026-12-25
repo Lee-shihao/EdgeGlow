@@ -28,13 +28,11 @@ enum {
 #define EG_PRESENCE_MIN_SAMPLE_LUMA 10.0f
 #define EG_PRESENCE_MAX_SAMPLE_LUMA 235.0f
 
-// 启发式头肩评分，不是校准后的概率。阈值需用独立真人样本验证。
-//   P >= 0.38          -> 在位证据
-//   P <= 0.15          -> 不在位证据
-//   0.15 < P < 0.38    -> 未知，不结算工作或休息
-// 真实样本实测：真人坐姿 P=0.52~0.82；空椅/遮挡 P=0.14~0.30（几何均不合格）。
+// 启发式头肩评分，不是校准后的概率。本应用场景容忍少量噪声，采用二值判定：
+//   geometry_ok && P >= 0.38 -> 在位
+//   其余（含空椅幻觉、暗光、遮挡、几何塌缩）-> 不在位
+// 真实样本实测：真人坐姿 P=0.52~0.82；空椅/遮挡 P=0.14~0.47（几何均不合格）。
 #define EG_PRESENCE_PRESENT_THRESHOLD 0.38f
-#define EG_PRESENCE_ABSENT_THRESHOLD 0.15f
 
 // 几何合理性（基于真实样本统计，见按“空椅/人体”分离的实验）：
 // 空椅/背景上的“幻觉关键点”位置高度塌缩（肩宽实测 0.005~0.008），
@@ -49,20 +47,17 @@ enum {
 // 塌缩样本几乎为 0；真实坐姿人体显著大于此值。
 #define EG_PRESENCE_MIN_SPREAD 0.04f
 
-// UNKNOWN 表示证据不足或正在确认；不能计作工作或休息。
+// 二值在位状态：本应用场景容忍少量噪声，不设未知/冻结态。
 typedef enum PresenceState {
     PRESENCE_PRESENT = 0,   // 有人体存在证据（工作负荷增长）
-    PRESENCE_ABSENT,
-    PRESENCE_UNKNOWN
+    PRESENCE_ABSENT         // 无有效人体证据（含空椅/暗光/遮挡），进入离开恢复
 } PresenceState;
 
-// 单次采样的证据等级（三档，双阈值 + 迟滞）：
-//   PRESENT -> 连续 2 次确认在位
-//   ABSENT  -> 连续 2 次确认离席
-//   NONE    -> 中间区间：清零切换计数，进入未知
+// 单次采样的二值证据（配合 FSM 的连续确认与时长门控吸收抖动）：
+//   PRESENT -> 连续确认在位
+//   ABSENT  -> 连续确认离席
 typedef enum PresenceEvidence {
-    PRESENCE_EVIDENCE_NONE = 0,
-    PRESENCE_EVIDENCE_PRESENT,
+    PRESENCE_EVIDENCE_PRESENT = 0,
     PRESENCE_EVIDENCE_ABSENT
 } PresenceEvidence;
 
@@ -72,13 +67,13 @@ typedef struct PresenceResult {
     bool geometry_ok;            // 关键点空间位置是否合理
 } PresenceResult;
 
-// 根据上半身关键点判断在位证据（MoveNet 头部 + 双肩联合评分 + 双阈值）。
+// 根据上半身关键点判断在位证据（MoveNet 头部 + 双肩联合评分 + 几何门控）。
 // 仅使用 5 个关键点：鼻尖(0)、左耳(3)、右耳(4)、左肩(5)、右肩(6)；
 // 不使用手腕，不使用 7 点平均置信度。
 //   H = max(N, EL, ER)
 //   S = 0.6 * max(SL, SR) + 0.4 * min(SL, SR)
 //   P = 0.45 * H + 0.55 * S
-// 几何异常仅输出 NONE；只有整体低置信才生成无人候选，仍需连续确认。
+// 仅当几何合理且 P >= EG_PRESENCE_PRESENT_THRESHOLD 时判 PRESENT，否则 ABSENT。
 PresenceResult Presence_Evaluate(const float kp[EG_KEYPOINT_COUNT][3]);
 
 // 坐标、分数均有限且位于有效图像内。质量门控按具体部位调用。

@@ -17,6 +17,7 @@ typedef struct EdgeGlowConfig {
     int   max_width_px;         // 最大光晕宽度，默认 28
     int   max_alpha;            // 呼吸峰值透明度，默认 120
     bool  glow_motion;          // false: 静态提示，避免持续动态刺激
+    bool  auto_check_update;    // 自动检查 GitHub 新版本，默认关闭
 
     bool  has_baseline;
     float base_shoulder_width;
@@ -42,6 +43,7 @@ bool Config_WriteBaseline(float shoulder_width, float neck_dy, float aspect_rati
 // 持久化日志级别。
 bool Config_SaveLogLevel(int log_level);
 bool Config_SaveGlow(int color_rgb, bool motion);
+bool Config_SaveAutoCheckUpdate(bool enabled);
 
 #ifdef __cplusplus
 }

@@ -112,7 +112,7 @@ static bool has_plausible_geometry(const float kp[EG_KEYPOINT_COUNT][3])
 
 PresenceResult Presence_Evaluate(const float kp[EG_KEYPOINT_COUNT][3])
 {
-    PresenceResult result = {PRESENCE_EVIDENCE_NONE, 0.0f, false};
+    PresenceResult result = {PRESENCE_EVIDENCE_ABSENT, 0.0f, false};
     if (kp == NULL) {
         return result;
     }
@@ -150,11 +150,9 @@ PresenceResult Presence_Evaluate(const float kp[EG_KEYPOINT_COUNT][3])
     result.confidence = clamp01(score);
 
     result.geometry_ok = has_plausible_geometry(kp);
-    // 低分无人候选独立于几何门控；几何失败本身永远不证明离席。
-    const float strongest = max3(head_score, left_shoulder, right_shoulder);
-    if (score <= EG_PRESENCE_ABSENT_THRESHOLD && strongest < EG_PRESENCE_CONF) {
-        result.evidence = PRESENCE_EVIDENCE_ABSENT;
-    } else if (result.geometry_ok && score >= EG_PRESENCE_PRESENT_THRESHOLD) {
+    // 二值判定：仅几何合理且评分达到在位阈值才判 PRESENT，其余一律 ABSENT。
+    // 本应用场景容忍少量噪声，不以 UNKNOWN 冻结工作/休息结算。
+    if (result.geometry_ok && score >= EG_PRESENCE_PRESENT_THRESHOLD) {
         result.evidence = PRESENCE_EVIDENCE_PRESENT;
     }
     return result;

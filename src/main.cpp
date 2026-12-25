@@ -126,7 +126,15 @@ void UpdateOverlayTelemetry(SharedState* state, float elapsedMs, bool visible,
 
 const wchar_t* PresenceText(PresenceState state)
 {
-    return state == PRESENCE_PRESENT ? L"PRESENT" : state == PRESENCE_ABSENT ? L"ABSENT" : L"UNKNOWN";
+    return state == PRESENCE_PRESENT ? L"PRESENT" : L"ABSENT";
+}
+
+const wchar_t* AccountedText(const FatigueFSM& fsm)
+{
+    if (!fsm.settled) {
+        return L"NONE";
+    }
+    return fsm.interval_presence == PRESENCE_PRESENT ? L"PRESENT" : L"ABSENT";
 }
 
 const wchar_t* EvidenceText(PresenceEvidence evidence)
@@ -254,7 +262,7 @@ unsigned __stdcall WorkerThread(void* parameter)
         }
         if(capture!=CaptureStatus::SUCCESS || !inferred) {
             invalidate();
-            state->current_state.store(capture==CaptureStatus::DEVICE_BUSY ? AppState::PAUSED_MEETING : AppState::UNKNOWN);
+            state->current_state.store(capture==CaptureStatus::DEVICE_BUSY ? AppState::PAUSED_MEETING : AppState::AWAY_RESTING);
             state->runtime_status.store(static_cast<uint8_t>(capture==CaptureStatus::DEVICE_BUSY ?
                 RuntimeStatus::RUNNING : capture!=CaptureStatus::SUCCESS ? RuntimeStatus::CAMERA_ERROR : RuntimeStatus::INFERENCE_ERROR));
             SetLastErrorTelemetry(state,ERROR_GEN_FAILURE,capture!=CaptureStatus::SUCCESS ? L"Camera capture unavailable" : L"Inference failed");
@@ -279,7 +287,7 @@ unsigned __stdcall WorkerThread(void* parameter)
             const bool geometryValid=Camera_NormalizeKeypoints(keypoints,transform);
             const bool imageUsable=Presence_ImageUsable(frame.avg_luma);
             PresenceResult presence=Presence_Evaluate(keypoints);
-            if(!geometryValid || !imageUsable) presence.evidence=PRESENCE_EVIDENCE_NONE;
+            if(!geometryValid || !imageUsable) presence.evidence=PRESENCE_EVIDENCE_ABSENT;
             PoseDescriptor pose{};
             Posture_ComputeDescriptor(keypoints,&pose);
             const bool poseUsable=geometryValid && imageUsable && Posture_IsUsable(&pose);
@@ -346,9 +354,9 @@ unsigned __stdcall WorkerThread(void* parameter)
                 LOG_INFO(EdgeGlow_Text(L"状态：%ls", L"Status: %ls"), AppStateText(static_cast<AppState>(fsmState)));
                 reportedState = fsmState;
             }
-            LOG_DEBUG(L"Sample: presence=%ls evidence=%ls P=%.3f geometry=%d usable=%d dt=%.2f accounted=%d load=%.2f flags=%d/%d/%d cap=%.1fms infer=%.1fms",
+            LOG_DEBUG(L"Sample: presence=%ls evidence=%ls P=%.3f geometry=%d usable=%d dt=%.2f accounted=%ls load=%.2f flags=%d/%d/%d cap=%.1fms infer=%.1fms",
                 PresenceText(fsm.presence),EvidenceText(presence.evidence),presence.confidence,presence.geometry_ok,
-                poseUsable,dt,static_cast<int>(fsm.interval_presence),FatigueFSM_GetScore(&fsm),
+                poseUsable,dt,AccountedText(fsm),FatigueFSM_GetScore(&fsm),
                 flags.leaning,flags.head_down,flags.static_posture,captureMs,inferenceMs);
         }
         SecureZeroMemory(g_frame_rgb,sizeof(g_frame_rgb));
@@ -511,6 +519,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     case EG_SHOW_PREVIEW_MESSAGE:
         PreviewWindow_Show();
+        return 0;
+    case EG_UPDATE_RESULT_MESSAGE:
+        Tray_OnUpdateResult(hwnd, wParam, lParam, &g_state);
         return 0;
     case WM_COMMAND:
         Tray_OnCommand(hwnd, wParam, &g_state);

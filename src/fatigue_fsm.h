@@ -33,9 +33,10 @@ typedef struct FatigueFSM {
     float candidate_elapsed_sec;
     float away_elapsed_sec;
     PresenceState presence;
-    // 统计和负荷共同消费此结算结果，UNKNOWN 不计工作/休息。
+    // 统计和负荷共同消费此结算结果；仅 settled 为 true 时计入工作/休息。
     PresenceState interval_presence;
     float interval_sec;
+    bool settled;                 // 本区间是否已完成确认结算（首帧/切换帧/长缺口为 false）
     PresenceEvidence last_evidence;
     bool has_observation;
     FsmState last_state;

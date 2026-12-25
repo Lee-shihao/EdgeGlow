@@ -175,7 +175,6 @@ TEST_CASE(SamplePolicy_AdaptiveIntervals)
     CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_ABSENT, 20000), 30);
     CHECK_EQ(SamplePolicy_NextIntervalSec(60, PRESENCE_ABSENT, 20000), 30);
     CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_ABSENT, 0), 5);
-    CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_UNKNOWN, 600000), 5);
 
     // 在位但连续 5 分钟无键鼠输入：降频到 15s。
     CHECK_EQ(SamplePolicy_NextIntervalSec(5, PRESENCE_PRESENT, 300000), 15);

@@ -10,6 +10,7 @@
 #include "localization.h"
 #include "resource.h"
 #include "tray_menu.h"
+#include "update_check.h"
 #include "version.h"
 
 #include <atomic>
@@ -18,6 +19,7 @@
 #include <cwchar>
 #include <string>
 
+#include <process.h>
 #include <shellapi.h>
 #include <wtsapi32.h>
 
@@ -50,6 +52,17 @@ std::atomic<bool> g_userPaused{false};
 std::atomic<long long> g_pauseUntilTicks{0};
 std::atomic<bool> g_systemSuspended{false};
 std::atomic<long long> g_suspendTicks{0};
+
+HANDLE g_updateStopEvent = nullptr;
+HANDLE g_updateManualEvent = nullptr;
+HANDLE g_updateThread = nullptr;
+std::atomic<bool> g_autoCheckUpdate{false};
+bool g_updateAvailable = false;
+std::wstring g_latestVersion;
+std::wstring g_notifiedVersion;
+
+constexpr ULONGLONG kUpdateFirstDelayMs = 15000;
+constexpr ULONGLONG kUpdateIntervalMs = 24ULL * 3600 * 1000;
 
 long long NowTicks()
 {
@@ -267,6 +280,64 @@ void OpenBugReport(HWND hwnd)
     }
 }
 
+void ShowBalloon(HWND hwnd, const wchar_t* title, const wchar_t* text)
+{
+    if (!g_iconAdded || !IsWindow(hwnd)) {
+        return;
+    }
+    NOTIFYICONDATAW tip = g_nid;
+    tip.uFlags = NIF_INFO;
+    tip.dwInfoFlags = NIIF_INFO;
+    tip.uTimeout = 10000;
+    (void)swprintf(tip.szInfoTitle, sizeof(tip.szInfoTitle) / sizeof(tip.szInfoTitle[0]),
+                   L"%ls", title);
+    (void)swprintf(tip.szInfo, sizeof(tip.szInfo) / sizeof(tip.szInfo[0]),
+                   L"%ls", text);
+    (void)Shell_NotifyIconW(NIM_MODIFY, &tip);
+}
+
+unsigned __stdcall UpdateCheckThread(void* parameter)
+{
+    HWND hwnd = static_cast<HWND>(parameter);
+    HANDLE handles[2] = {g_updateStopEvent, g_updateManualEvent};
+    ULONGLONG nextCheckTick = GetTickCount64() + kUpdateFirstDelayMs;
+
+    for (;;) {
+        const bool autoEnabled = g_autoCheckUpdate.load();
+        DWORD waitMs = INFINITE;
+        if (autoEnabled) {
+            const ULONGLONG now = GetTickCount64();
+            waitMs = now >= nextCheckTick ? 0 : static_cast<DWORD>(nextCheckTick - now);
+        }
+        const DWORD wait = WaitForMultipleObjects(2, handles, FALSE, waitMs);
+        if (wait != WAIT_TIMEOUT && wait != WAIT_OBJECT_0 + 1) {
+            break;
+        }
+        const bool manual = (wait == WAIT_OBJECT_0 + 1);
+        if (manual) {
+            (void)ResetEvent(g_updateManualEvent);
+        }
+        if (!manual && !autoEnabled) {
+            continue;
+        }
+
+        std::string version;
+        const bool ok = UpdateCheck::FetchLatestVersion(&version);
+        nextCheckTick = GetTickCount64() + kUpdateIntervalMs;
+
+        const WPARAM result = (ok ? 1u : 0u) | (manual ? 2u : 0u);
+        std::string* payload = ok ? new std::string(version) : nullptr;
+        if (IsWindow(hwnd) &&
+            PostMessageW(hwnd, EG_UPDATE_RESULT_MESSAGE, result,
+                         reinterpret_cast<LPARAM>(payload)) != FALSE) {
+            // payload 由 UI 线程释放
+        } else {
+            delete payload;
+        }
+    }
+    return 0;
+}
+
 void CycleLogLevel()
 {
     const int next = ((int)Log_GetLevel() + 1) % 5;
@@ -285,6 +356,22 @@ void ApplyResumeState(SharedState* state)
         state->current_state.store(AppState::PAUSED_MANUAL);
     } else {
         state->current_state.store(AppState::NORMAL_WORK);
+    }
+}
+
+// 同步清零共享展示状态并请求 worker 重置 FSM；避免解锁/唤醒在 worker 处理前
+// 用旧的 reminder_active 触发一次光晕。
+void RequestFatigueReset(HWND hwnd, SharedState* state)
+{
+    if (state == nullptr) {
+        return;
+    }
+    state->reset_request.store(true);
+    state->fatigue_score.store(0.0f);
+    state->reminder_active.store(false);
+    state->posture_reminder_until_ms.store(0);
+    if (hwnd != nullptr) {
+        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
     }
 }
 
@@ -376,6 +463,20 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     addCommand(EG_CMD_AUTOSTART,
                EdgeGlow_Text(L"开机自动启动", L"Start at login"), L"",
                IsAutoStartEnabled());
+    addCommand(EG_CMD_AUTO_UPDATE,
+               EdgeGlow_Text(L"自动检查更新", L"Auto-check updates"),
+               EdgeGlow_Text(L"每 24 小时", L"Every 24 hours"),
+               g_autoCheckUpdate.load());
+    if (g_updateAvailable) {
+        wchar_t detail[64] = {};
+        (void)swprintf(detail, 64, EdgeGlow_Text(L"新版本 %ls", L"Version %ls"),
+                       g_latestVersion.c_str());
+        addCommand(EG_CMD_OPEN_RELEASE,
+                   EdgeGlow_Text(L"下载新版本", L"Download update"), detail, false);
+    } else {
+        addCommand(EG_CMD_CHECK_UPDATE,
+                   EdgeGlow_Text(L"检查更新", L"Check for updates"), L"", false);
+    }
     addSeparator();
     addCommand(EG_CMD_DONATE,
                EdgeGlow_Text(L"支持捐赠", L"Support"), L"WeChat QR", false);
@@ -452,11 +553,28 @@ void Tray_Init(HWND hwnd, HINSTANCE hInst, SharedState* state)
     if (!WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION)) {
         Log_Win32Error(LOG_LEVEL_WARN, L"Tray WTSRegisterSessionNotification", GetLastError());
     }
+    g_autoCheckUpdate.store(Config_Get()->auto_check_update);
+    g_updateStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_updateManualEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (g_updateStopEvent != nullptr && g_updateManualEvent != nullptr) {
+        unsigned threadId = 0;
+        g_updateThread = reinterpret_cast<HANDLE>(
+            _beginthreadex(nullptr, 0, UpdateCheckThread, hwnd, 0, &threadId));
+    }
     LOG_DEBUG(L"Tray initialized (icon=%d)", g_iconAdded ? 1 : 0);
 }
 
 void Tray_Shutdown(HWND hwnd)
 {
+    if (g_updateStopEvent != nullptr) {
+        (void)SetEvent(g_updateStopEvent);
+    }
+    if (g_updateThread != nullptr) {
+        (void)WaitForSingleObject(g_updateThread, 2000);
+        (void)CloseHandle(g_updateThread);
+        g_updateThread = nullptr;
+    }
+    // 事件句柄留待进程退出释放，避免后台线程仍在使用时句柄悬空。
     TrayMenu_Shutdown();
     (void)WTSUnRegisterSessionNotification(hwnd);
     if (g_iconAdded) {
@@ -480,6 +598,8 @@ void Tray_OnTrayIconMessage(HWND hwnd, LPARAM lParam)
         ShowTrayMenu(hwnd);
     } else if (lParam == WM_LBUTTONDBLCLK) {
         (void)PostMessageW(hwnd, EG_SHOW_PANEL_MESSAGE, 0, 0);
+    } else if (lParam == NIN_BALLOONUSERCLICK && g_updateAvailable) {
+        UpdateCheck::OpenReleasePage(hwnd);
     }
 }
 
@@ -508,10 +628,7 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         break;
     case EG_CMD_RESET:
         LOG_INFO(L"User command: reset fatigue score");
-        state->reset_request.store(true);
-        state->fatigue_score.store(0.0f);
-        state->reminder_active.store(false);
-        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        RequestFatigueReset(hwnd, state);
         break;
     case EG_CMD_PAUSE_30:
     case EG_CMD_PAUSE_60: {
@@ -534,6 +651,23 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         break;
     case EG_CMD_AUTOSTART:
         SetAutoStartEnabled(!IsAutoStartEnabled());
+        break;
+    case EG_CMD_AUTO_UPDATE: {
+        const bool next = !g_autoCheckUpdate.load();
+        if (Config_SaveAutoCheckUpdate(next)) {
+            g_autoCheckUpdate.store(next);
+        }
+        LOG_INFO(L"Auto-check updates %ls",
+                 g_autoCheckUpdate.load() ? L"enabled" : L"disabled");
+        break;
+    }
+    case EG_CMD_CHECK_UPDATE:
+        if (g_updateManualEvent != nullptr) {
+            (void)SetEvent(g_updateManualEvent);
+        }
+        break;
+    case EG_CMD_OPEN_RELEASE:
+        UpdateCheck::OpenReleasePage(hwnd);
         break;
     case EG_CMD_OPEN_PANEL:
         (void)PostMessageW(hwnd, EG_SHOW_PANEL_MESSAGE, 0, 0);
@@ -604,14 +738,19 @@ void Tray_OnSessionChange(HWND hwnd, WPARAM wParam, SharedState* state)
     case WTS_SESSION_UNLOCK: {
         const long long elapsed = NowTicks() - g_suspendTicks.load();
         LOG_INFO(L"Session unlocked after %lld seconds", elapsed);
+        bool resetRequested = false;
         if (g_systemSuspended.load() &&
             elapsed >= static_cast<long long>(EG_REST_DURATION_SEC)) {
-            state->reset_request.store(true);
+            resetRequested = true;
             LOG_INFO(L"Lock duration reached built-in rest duration: fatigue reset requested");
         }
         g_systemSuspended.store(false);
         ApplyResumeState(state);
-        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        if (resetRequested) {
+            RequestFatigueReset(hwnd, state);
+        } else {
+            (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        }
         break;
     }
     default:
@@ -632,14 +771,19 @@ bool Tray_OnPowerBroadcast(HWND hwnd, WPARAM wParam, SharedState* state)
     case PBT_APMRESUMEAUTOMATIC: {
         const long long elapsed = NowTicks() - g_suspendTicks.load();
         LOG_INFO(L"System resumed after %lld seconds", elapsed);
+        bool resetRequested = false;
         if (g_systemSuspended.load() &&
             elapsed >= static_cast<long long>(EG_REST_DURATION_SEC)) {
-            state->reset_request.store(true);
+            resetRequested = true;
             LOG_INFO(L"Suspend duration reached built-in rest duration: fatigue reset requested");
         }
         g_systemSuspended.store(false);
         ApplyResumeState(state);
-        (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        if (resetRequested) {
+            RequestFatigueReset(hwnd, state);
+        } else {
+            (void)PostMessageW(hwnd, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
+        }
         return TRUE;
     }
     default:
@@ -683,4 +827,65 @@ void Tray_UpdateStatusText(float score, const wchar_t* posture,
                    percent, posture != nullptr ? posture : EdgeGlow_Text(L"未知", L"Unknown"),
                    RuntimeStatusText(runtime), mock_mode ? L" | MOCK" : L"");
     RefreshTooltip();
+}
+
+void Tray_OnUpdateResult(HWND hwnd, WPARAM wParam, LPARAM lParam, SharedState* state)
+{
+    (void)state;
+    const bool ok = (wParam & 1u) != 0;
+    const bool manual = (wParam & 2u) != 0;
+    std::string* payload = reinterpret_cast<std::string*>(lParam);
+    const std::string versionText = payload != nullptr ? *payload : std::string();
+    delete payload;
+
+    if (!ok) {
+        LOG_INFO(L"Update check: no response or request failed");
+        if (manual) {
+            ShowBalloon(hwnd,
+                        EdgeGlow_Text(L"EdgeGlow 更新", L"EdgeGlow update"),
+                        EdgeGlow_Text(L"暂时无法连接 GitHub，请稍后再试",
+                                      L"Could not reach GitHub; try again later"));
+        }
+        return;
+    }
+
+    const int local[4] = {EDGEGLOW_VERSION_MAJOR, EDGEGLOW_VERSION_MINOR,
+                          EDGEGLOW_VERSION_PATCH, EDGEGLOW_VERSION_BUILD};
+    int remote[4] = {};
+    if (!UpdateCheck::ParseVersion(versionText.c_str(), remote)) {
+        LOG_WARN(L"Update check: invalid version tag");
+        return;
+    }
+    if (!UpdateCheck::IsNewer(remote, local)) {
+        g_updateAvailable = false;
+        g_latestVersion.clear();
+        g_notifiedVersion.clear();
+        LOG_INFO(L"Update check: up to date (version=%ls)", EDGEGLOW_VERSION_TEXT);
+        if (manual) {
+            ShowBalloon(hwnd,
+                        EdgeGlow_Text(L"EdgeGlow 更新", L"EdgeGlow update"),
+                        EdgeGlow_Text(L"已是最新版本", L"You are up to date"));
+        }
+        return;
+    }
+
+    const int wideLen = MultiByteToWideChar(CP_UTF8, 0, versionText.c_str(), -1, nullptr, 0);
+    std::wstring wide(wideLen > 0 ? static_cast<size_t>(wideLen) - 1 : 0, L'\0');
+    if (wideLen > 0) {
+        (void)MultiByteToWideChar(CP_UTF8, 0, versionText.c_str(), -1, &wide[0], wideLen);
+    }
+    g_updateAvailable = true;
+    g_latestVersion = wide;
+    LOG_INFO(L"Update available: %ls (current %ls)", wide.c_str(), EDGEGLOW_VERSION_TEXT);
+    if (g_notifiedVersion != wide) {
+        g_notifiedVersion = wide;
+        wchar_t message[192] = {};
+        (void)swprintf(message, sizeof(message) / sizeof(message[0]),
+                       EdgeGlow_Text(L"发现新版本 %ls，点击此通知下载",
+                                     L"Version %ls available; click this notification"),
+                       wide.c_str());
+        ShowBalloon(hwnd,
+                    EdgeGlow_Text(L"EdgeGlow 有新版本", L"EdgeGlow update available"),
+                    message);
+    }
 }
