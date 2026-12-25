@@ -140,6 +140,14 @@ void Config_Init(void)
     s_config.log_level = clamp_int(
         GetPrivateProfileIntW(EG_SECTION_GENERAL, L"LogLevel", 2, s_ini_path),
         0, 4);
+    s_config.work_duration_min = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"WorkDurationMin",
+                              EG_RHYTHM_WORK_DEFAULT_MIN, s_ini_path),
+        EG_RHYTHM_WORK_MIN_MIN, EG_RHYTHM_WORK_MAX_MIN);
+    s_config.rest_duration_min = clamp_int(
+        GetPrivateProfileIntW(EG_SECTION_GENERAL, L"RestDurationMin",
+                              EG_RHYTHM_REST_DEFAULT_MIN, s_ini_path),
+        EG_RHYTHM_REST_MIN_MIN, EG_RHYTHM_REST_MAX_MIN);
 
     s_config.glow_color_rgb = GetPrivateProfileIntW(
         EG_SECTION_OVERLAY, L"GlowColorRGB", 15239543, s_ini_path);
@@ -174,8 +182,9 @@ void Config_Init(void)
         s_config.max_width_px = s_config.min_width_px;
     }
 
-    LOG_INFO(L"Config loaded: ini=%ls sample=%d logLevel=%d baseline=%d",
+    LOG_INFO(L"Config loaded: ini=%ls sample=%d logLevel=%d rhythm=%d/%d baseline=%d",
              s_ini_path, s_config.sample_interval_sec, s_config.log_level,
+             s_config.work_duration_min, s_config.rest_duration_min,
              s_config.has_baseline ? 1 : 0);
     if (s_config.sample_interval_sec < 3) {
         LOG_WARN(L"SampleIntervalSec=%d is a debugging setting; production default is 5s",
@@ -199,6 +208,8 @@ bool Config_WriteAll(void)
 
     if (!write_int(EG_SECTION_GENERAL, L"SampleIntervalSec", s_config.sample_interval_sec)) ok = false;
     if (!write_int(EG_SECTION_GENERAL, L"LogLevel", s_config.log_level)) ok = false;
+    if (!write_int(EG_SECTION_GENERAL, L"WorkDurationMin", s_config.work_duration_min)) ok = false;
+    if (!write_int(EG_SECTION_GENERAL, L"RestDurationMin", s_config.rest_duration_min)) ok = false;
     if (!write_int(EG_SECTION_GENERAL, L"AutoCheckUpdate", s_config.auto_check_update ? 1 : 0)) ok = false;
 
     if (!write_int(EG_SECTION_OVERLAY, L"GlowColorRGB", s_config.glow_color_rgb)) ok = false;
@@ -276,5 +287,18 @@ bool Config_SaveAutoCheckUpdate(bool enabled)
         return false;
     }
     s_config.auto_check_update = enabled;
+    return true;
+}
+
+bool Config_SaveRhythm(int work_min, int rest_min)
+{
+    const int work = clamp_int(work_min, EG_RHYTHM_WORK_MIN_MIN, EG_RHYTHM_WORK_MAX_MIN);
+    const int rest = clamp_int(rest_min, EG_RHYTHM_REST_MIN_MIN, EG_RHYTHM_REST_MAX_MIN);
+    if (!write_int(EG_SECTION_GENERAL, L"WorkDurationMin", work) ||
+        !write_int(EG_SECTION_GENERAL, L"RestDurationMin", rest)) {
+        return false;
+    }
+    s_config.work_duration_min = work;
+    s_config.rest_duration_min = rest;
     return true;
 }

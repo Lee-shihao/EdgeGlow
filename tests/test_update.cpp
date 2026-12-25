@@ -75,3 +75,18 @@ TEST_CASE(UpdateCheck_ExtractTag)
     CHECK_FALSE(UpdateCheck::ExtractTag(json, sizeof(json) - 1, tag, 1));
     CHECK_FALSE(UpdateCheck::ExtractTag(json, 4, tag, sizeof(tag)));
 }
+
+TEST_CASE(UpdateCheck_AssetNamingAndUrl)
+{
+    CHECK_EQ(UpdateCheck::BuildInstallerUrl("1.4.0", false),
+             std::string("https://github.com/Lee-shihao/EdgeGlow/releases/download/v1.4.0/EdgeGlow-Setup-1.4.0.exe"));
+    CHECK_EQ(UpdateCheck::BuildInstallerUrl("1.4.0", true),
+             std::string("https://github.com/Lee-shihao/EdgeGlow/releases/download/v1.4.0/EdgeGlow-Portable-1.4.0.exe"));
+    CHECK_EQ(UpdateCheck::LocalInstallerFileName("1.4.0", false), std::wstring(L"EdgeGlow-Setup-1.4.0.exe"));
+    CHECK_EQ(UpdateCheck::LocalInstallerFileName("1.4.0", true), std::wstring(L"EdgeGlow-Portable-1.4.0.exe"));
+
+    // Updates directory ends with \EdgeGlow\updates.
+    const std::wstring dir = UpdateCheck::UpdatesDirectory();
+    CHECK_TRUE(dir.size() >= 17);
+    CHECK_EQ(dir.compare(dir.size() - 17, 17, L"\\EdgeGlow\\updates"), 0);
+}

@@ -27,16 +27,26 @@ const wchar_t* kStatusClass = L"EdgeGlowStatusWindow";
 const UINT kPanelTimerId = 3001;
 const UINT kPanelTimerMs = 1000;
 const int kBaseW = 680;
-const int kBaseH = 824;
+const int kBaseH = 860;
 const UINT kPauseToggleCommand = 0xFFFFu;
 const UINT kColorBaseCommand = 0xFFF0u;
 const UINT kMotionCommand = 0xFFF3u;
+const UINT kRhythmWorkMinusCommand = 0xFFF4u;
+const UINT kRhythmWorkPlusCommand = 0xFFF5u;
+const UINT kRhythmRestMinusCommand = 0xFFF6u;
+const UINT kRhythmRestPlusCommand = 0xFFF7u;
+const int kRhythmWorkStepMin = 5;
+const int kRhythmRestStepMin = 5;
 const int kGlowColors[] = {0xE88977, 0xD9AD65, 0x6BBDB4};
 
 const int kHitChipBase = 4;
 const int kHitClose = 10;
 const int kHitColorBase = kHitClose + 1;
 const int kHitMotion = kHitColorBase + 3;
+const int kHitWorkMinus = kHitMotion + 1;
+const int kHitWorkPlus = kHitWorkMinus + 1;
+const int kHitRestMinus = kHitWorkPlus + 1;
+const int kHitRestPlus = kHitRestMinus + 1;
 
 const Color kColorBgTop(255, 26, 32, 42);
 const Color kColorBgBottom(255, 18, 23, 31);
@@ -96,6 +106,10 @@ struct PanelLayout {
     RectF quickButtons[4];
     RectF healthLine;
     RectF calibrationLine;
+    RectF rhythmLabel;
+    RectF rhythmWork;
+    RectF rhythmRest;
+    RectF rhythmHint;
     RectF reminderTitle;
     RectF swatches[3];
     RectF motionButton;
@@ -104,6 +118,7 @@ struct PanelLayout {
     RectF statsCards[3];
     RectF logTitle;
     RectF logArea;
+    RectF logScroll;
 };
 
 const UINT kQuickCommands[4] = {
@@ -137,6 +152,9 @@ HFONT g_logFont = nullptr;
 HBRUSH g_logBrush = nullptr;
 WNDPROC g_logProc = nullptr;
 std::wstring g_logText;
+bool g_logDragging = false;
+int g_logDragOffset = 0;
+bool g_logScrollHot = false;
 
 int S(int value)
 {
@@ -371,12 +389,21 @@ void BuildLayout(int width, int height)
         g_layout.statsCards[i] = RectF(m+i*(w+gap)/3, SF(408), (w-2*gap)/3, SF(60));
     g_layout.healthLine = row(480, 24);
     g_layout.calibrationLine = row(508, 24);
-    g_layout.reminderTitle = RectF(m, SF(550), SF(90), SF(32));
+    // 节律设置行（工作/休息分钟数，+- 调整；默认 50/10）。
+    g_layout.rhythmLabel = RectF(m, SF(548), SF(60), SF(32));
+    g_layout.rhythmWork = RectF(m + SF(64), SF(548), SF(188), SF(32));
+    g_layout.rhythmRest = RectF(g_layout.rhythmWork.GetRight() + SF(10), SF(548), SF(188), SF(32));
+    g_layout.rhythmHint = RectF(g_layout.rhythmRest.GetRight() + SF(10), SF(548),
+                                width - m - (g_layout.rhythmRest.GetRight() + SF(10)), SF(32));
+    g_layout.reminderTitle = RectF(m, SF(590), SF(90), SF(32));
     for (int i=0; i<3; ++i)
-        g_layout.swatches[i] = RectF(m+SF(96+i*48), SF(550), SF(36), SF(32));
-    g_layout.motionButton = RectF(width-m-SF(230), SF(550), SF(230), SF(32));
-    g_layout.logTitle = row(602, 24);
-    g_layout.logArea = row(638, 116);
+        g_layout.swatches[i] = RectF(m+SF(96+i*48), SF(590), SF(36), SF(32));
+    g_layout.motionButton = RectF(width-m-SF(230), SF(590), SF(230), SF(32));
+    g_layout.logTitle = row(640, 24);
+    g_layout.logArea = row(674, 116);
+    g_layout.logScroll = RectF(g_layout.logArea.X + g_layout.logArea.Width - SF(10),
+                               g_layout.logArea.Y + SF(8), SF(6),
+                               g_layout.logArea.Height - SF(16));
     const float chipW = (w-5*SF(8))/6;
     for (int i=0; i<kChipCount; ++i)
         g_layout.chips[i] = RectF(m+i*(chipW+SF(8)), height-SF(48), chipW, SF(28));
@@ -389,10 +416,104 @@ void BuildLayout(int width, int height)
     for (int i=0; i<3; ++i)
         g_hits.push_back({HitKind::Command, ToRect(g_layout.swatches[i]), kColorBaseCommand+static_cast<UINT>(i)});
     g_hits.push_back({HitKind::Command, ToRect(g_layout.motionButton), kMotionCommand});
+    {
+        const float stepW = SF(30);
+        g_hits.push_back({HitKind::Command,
+                          ToRect(RectF(g_layout.rhythmWork.X, g_layout.rhythmWork.Y, stepW, g_layout.rhythmWork.Height)),
+                          kRhythmWorkMinusCommand});
+        g_hits.push_back({HitKind::Command,
+                          ToRect(RectF(g_layout.rhythmWork.GetRight()-stepW, g_layout.rhythmWork.Y, stepW, g_layout.rhythmWork.Height)),
+                          kRhythmWorkPlusCommand});
+        g_hits.push_back({HitKind::Command,
+                          ToRect(RectF(g_layout.rhythmRest.X, g_layout.rhythmRest.Y, stepW, g_layout.rhythmRest.Height)),
+                          kRhythmRestMinusCommand});
+        g_hits.push_back({HitKind::Command,
+                          ToRect(RectF(g_layout.rhythmRest.GetRight()-stepW, g_layout.rhythmRest.Y, stepW, g_layout.rhythmRest.Height)),
+                          kRhythmRestPlusCommand});
+    }
     if (g_logEdit) {
         RECT r=ToRect(g_layout.logArea);
-        SetWindowPos(g_logEdit, nullptr, r.left+S(8), r.top+S(6), r.right-r.left-S(16), r.bottom-r.top-S(12), SWP_NOZORDER|SWP_NOACTIVATE);
+        // 右侧留出 12px 给自绘滚动条（与面板深色风格一致），不再使用系统滚动条。
+        SetWindowPos(g_logEdit, nullptr, r.left+S(10), r.top+S(7), r.right-r.left-S(24), r.bottom-r.top-S(14), SWP_NOZORDER|SWP_NOACTIVATE);
     }
+}
+
+// ---------------- Log scroll (custom dark scrollbar) ----------------
+
+struct LogScrollState {
+    int firstVisible = 0;
+    int totalLines = 1;
+    int visibleLines = 1;
+};
+
+LogScrollState GetLogScrollState()
+{
+    LogScrollState state;
+    if (g_logEdit == nullptr) {
+        return state;
+    }
+    state.firstVisible = static_cast<int>(SendMessageW(g_logEdit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    state.totalLines = std::max(1, static_cast<int>(SendMessageW(g_logEdit, EM_GETLINECOUNT, 0, 0)));
+    RECT rc = {};
+    GetClientRect(g_logEdit, &rc);
+    int lineHeight = std::max(1, S(16));
+    HDC dc = GetDC(g_logEdit);
+    if (dc != nullptr) {
+        HGDIOBJ old = SelectObject(dc, g_logFont);
+        TEXTMETRICW tm = {};
+        if (GetTextMetricsW(dc, &tm) && tm.tmHeight > 0) {
+            lineHeight = tm.tmHeight + tm.tmExternalLeading;
+        }
+        SelectObject(dc, old);
+        ReleaseDC(g_logEdit, dc);
+    }
+    if (lineHeight < 1) {
+        lineHeight = 1;
+    }
+    state.visibleLines = std::max(1, static_cast<int>(rc.bottom - rc.top) / lineHeight);
+    return state;
+}
+
+void ComputeLogThumb(const LogScrollState& state, const RECT& track, int* outY, int* outH)
+{
+    const int trackH = std::max(1, static_cast<int>(track.bottom - track.top));
+    const int total = std::max(1, state.totalLines);
+    const int visible = std::min(total, std::max(1, state.visibleLines));
+    int thumbH = static_cast<int>(static_cast<double>(trackH) * visible / total);
+    thumbH = std::clamp(thumbH, std::min(trackH, S(22)), trackH);
+    const int travel = std::max(0, trackH - thumbH);
+    const int first = std::clamp(state.firstVisible, 0, std::max(0, total - visible));
+    const int thumbY = (total - visible) <= 0
+                           ? 0
+                           : static_cast<int>(static_cast<double>(travel) * first / (total - visible));
+    *outY = static_cast<int>(track.top) + thumbY;
+    *outH = thumbH;
+}
+
+void LogScrollTo(int firstLine)
+{
+    if (g_logEdit == nullptr) {
+        return;
+    }
+    const LogScrollState state = GetLogScrollState();
+    const int maxFirst = std::max(0, state.totalLines - state.visibleLines);
+    const int target = std::clamp(firstLine, 0, maxFirst);
+    const int current = static_cast<int>(SendMessageW(g_logEdit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    if (target != current) {
+        SendMessageW(g_logEdit, EM_LINESCROLL, 0, target - current);
+    }
+    if (g_hwnd != nullptr) {
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+}
+
+void ScrollLogByLines(int deltaLines)
+{
+    if (!g_logEdit) {
+        return;
+    }
+    const int current = static_cast<int>(SendMessageW(g_logEdit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    LogScrollTo(current + deltaLines);
 }
 
 // Keep a selected or scrolled log still while the user reads it.
@@ -401,11 +522,8 @@ void UpdateRecentLogs()
     if (!g_logEdit) return;
     DWORD first=0, last=0;
     SendMessageW(g_logEdit, EM_GETSEL, reinterpret_cast<WPARAM>(&first), reinterpret_cast<LPARAM>(&last));
-    SCROLLINFO scroll={};
-    scroll.cbSize=sizeof(scroll);
-    scroll.fMask=SIF_ALL;
-    GetScrollInfo(g_logEdit, SB_VERT, &scroll);
-    const bool atBottom=scroll.nPos+static_cast<int>(scroll.nPage)>=scroll.nMax;
+    const LogScrollState before = GetLogScrollState();
+    const bool atBottom = before.firstVisible >= std::max(0, before.totalLines - before.visibleLines);
     if (GetFocus()==g_logEdit && (first!=last || !atBottom)) return;
     LogRecentEntry entries[16]={};
     const int count=Log_GetRecentEntries(entries, 16);
@@ -418,12 +536,14 @@ void UpdateRecentLogs()
         text+=prefix; text+=entries[i].message;
     }
     if (text==g_logText) return;
-    const int top=static_cast<int>(SendMessageW(g_logEdit, EM_GETFIRSTVISIBLELINE, 0, 0));
+    const int top=before.firstVisible;
     SetWindowTextW(g_logEdit, text.c_str());
     g_logText=std::move(text);
     if (atBottom || GetFocus()!=g_logEdit) {
         SendMessageW(g_logEdit, EM_SETSEL, g_logText.size(), g_logText.size());
         SendMessageW(g_logEdit, EM_SCROLLCARET, 0, 0);
+        const LogScrollState after = GetLogScrollState();
+        LogScrollTo(std::max(0, after.totalLines - after.visibleLines));
     } else {
         SendMessageW(g_logEdit, EM_SETSEL, first, last);
         SendMessageW(g_logEdit, EM_LINESCROLL, 0, top);
@@ -510,8 +630,10 @@ void Render(Graphics& g, int width, int height)
     }
 
     // Lead with an actionable state; this is a work rhythm estimate, not a health score.
+    const EdgeGlowConfig* rhythmConfig = Config_Get();
+    const float workDurationSec = static_cast<float>(rhythmConfig->work_duration_min) * 60.0f;
     wchar_t hero[96], detail[160];
-    const int minutes=std::max(0, static_cast<int>(std::ceil((100.0f-score)*EG_WORK_DURATION_SEC/6000.0f)));
+    const int minutes=std::max(0, static_cast<int>(std::ceil((100.0f-score)*workDurationSec/6000.0f)));
     if (paused) wcscpy(hero, EdgeGlow_Text(L"提醒已暂停", L"Reminders paused"));
     else if (appState==AppState::AWAY_RESTING) wcscpy(hero, EdgeGlow_Text(L"休息一下，慢慢恢复", L"Take a moment to recharge"));
     else if (g_state && g_state->reminder_active.load()) wcscpy(hero, EdgeGlow_Text(L"该起身活动一下了", L"Time to take a break"));
@@ -520,7 +642,7 @@ void Render(Graphics& g, int width, int height)
     else swprintf(hero, 96, EdgeGlow_Text(L"距休息约 %d 分钟", L"About %d min until a break"), minutes);
     DrawTextRect(g, hero, g_layout.scoreText, *g_fonts.score, kColorTextPrimary);
     swprintf(detail, 160, EdgeGlow_Text(L"工作负荷 %.0f / 100  ·  %d 分钟工作 / %d 分钟休息", L"Work load %.0f / 100  ·  %d min work / %d min rest"),
-             score, EG_WORK_DURATION_SEC/60, EG_REST_DURATION_SEC/60);
+             score, rhythmConfig->work_duration_min, rhythmConfig->rest_duration_min);
     DrawTextRect(g, detail, g_layout.scoreLabel, *g_fonts.small, kColorTextSecondary);
     DrawProgressBar(g, g_layout.progressBar, score/100.0f);
 
@@ -582,6 +704,37 @@ void Render(Graphics& g, int width, int height)
     else wcscpy(calibrationHelp,EdgeGlow_Text(L"点击“校准”，保持舒适坐姿约 8 秒。",L"Choose Calibrate and sit comfortably for about 8 seconds."));
     DrawTextRect(g,calibrationHelp,g_layout.calibrationLine,*g_fonts.small,calibStatus==1?kColorYellow:kColorTextMuted);
 
+    // 节律设置行：工作/休息时长可在面板内直接调整（默认建议 50 / 10 分钟）。
+    DrawTextRect(g,EdgeGlow_Text(L"节律",L"Rhythm"),g_layout.rhythmLabel,*g_fonts.small,kColorTextSecondary);
+    const auto drawRhythmStepper = [&](const RectF& box, const wchar_t* text,
+                                       int hitMinus, int hitPlus) {
+        FillRoundRect(g, box, SF(9), kColorCard);
+        DrawRoundRect(g, box, SF(9), kColorCardBorder, 1);
+        const float bw = SF(30);
+        const RectF minusRect(box.X, box.Y, bw, box.Height);
+        const RectF plusRect(box.GetRight() - bw, box.Y, bw, box.Height);
+        if (g_hoverIndex == hitMinus) FillRoundRect(g, minusRect, SF(9), kColorCardHover);
+        if (g_hoverIndex == hitPlus) FillRoundRect(g, plusRect, SF(9), kColorCardHover);
+        DrawTextRect(g, L"−", minusRect, *g_fonts.small,
+                     g_hoverIndex == hitMinus ? kColorTextPrimary : kColorTextSecondary,
+                     StringAlignmentCenter, StringAlignmentCenter);
+        DrawTextRect(g, L"+", plusRect, *g_fonts.small,
+                     g_hoverIndex == hitPlus ? kColorTextPrimary : kColorTextSecondary,
+                     StringAlignmentCenter, StringAlignmentCenter);
+        DrawTextRect(g, text, RectF(box.X + bw, box.Y, box.Width - 2.0f * bw, box.Height),
+                     *g_fonts.small, kColorTextPrimary,
+                     StringAlignmentCenter, StringAlignmentCenter);
+    };
+    wchar_t workText[64], restText[64];
+    swprintf(workText, 64, EdgeGlow_Text(L"工作 %d 分钟", L"Work %d min"),
+             rhythmConfig->work_duration_min);
+    swprintf(restText, 64, EdgeGlow_Text(L"休息 %d 分钟", L"Rest %d min"),
+             rhythmConfig->rest_duration_min);
+    drawRhythmStepper(g_layout.rhythmWork, workText, kHitWorkMinus, kHitWorkPlus);
+    drawRhythmStepper(g_layout.rhythmRest, restText, kHitRestMinus, kHitRestPlus);
+    DrawTextRect(g, EdgeGlow_Text(L"建议 50 / 10", L"Suggested 50 / 10"), g_layout.rhythmHint,
+                 *g_fonts.log, kColorTextMuted, StringAlignmentFar);
+
     DrawTextRect(g,EdgeGlow_Text(L"提醒颜色",L"Glow color"),g_layout.reminderTitle,*g_fonts.small,kColorTextSecondary);
     for (int i=0; i<3; ++i) {
         const RectF& r=g_layout.swatches[i]; const int rgb=kGlowColors[i];
@@ -605,6 +758,21 @@ void Render(Graphics& g, int width, int height)
     DrawTextRect(g,EdgeGlow_Text(L"可选择复制 · 滚动查看",L"Select to copy · Scroll for more"),g_layout.logTitle,*g_fonts.log,kColorTextMuted,StringAlignmentFar);
     FillRoundRect(g,g_layout.logArea,SF(10),Color(255,22,28,37));
     DrawRoundRect(g,g_layout.logArea,SF(10),kColorCardBorder,1);
+    if (g_logEdit != nullptr) {
+        const LogScrollState scrollState = GetLogScrollState();
+        if (scrollState.totalLines > scrollState.visibleLines) {
+            const RectF& track = g_layout.logScroll;
+            FillRoundRect(g, track, track.Width * 0.5f, Color(255, 30, 37, 48));
+            const RECT trackPx = ToRect(track);
+            int thumbY = 0, thumbH = 0;
+            ComputeLogThumb(scrollState, trackPx, &thumbY, &thumbH);
+            const bool hot = g_logDragging || g_logScrollHot;
+            FillRoundRect(g, RectF(track.X, static_cast<float>(thumbY), track.Width,
+                                   static_cast<float>(thumbH)),
+                          track.Width * 0.5f,
+                          hot ? Color(255, 152, 164, 184) : Color(255, 100, 112, 134));
+        }
+    }
     const wchar_t* chipLabels[6]={EdgeGlow_Text(L"导出诊断",L"Export"),EdgeGlow_Text(L"日志文件",L"Log files"),EdgeGlow_Text(L"画面预览",L"Camera"),nullptr,EdgeGlow_Text(L"支持",L"Support"),L"GitHub"};
     wchar_t level[32]; swprintf(level,32,L"%ls",Log_GetLevelName());
     for (int i=0; i<6; ++i) {
@@ -723,6 +891,24 @@ void HandleHit(int index)
         InvalidateRect(g_hwnd,nullptr,FALSE);
         return;
     }
+    if (hit.kind == HitKind::Command &&
+        (hit.command == kRhythmWorkMinusCommand || hit.command == kRhythmWorkPlusCommand ||
+         hit.command == kRhythmRestMinusCommand || hit.command == kRhythmRestPlusCommand)) {
+        const auto* config = Config_Get();
+        int work = config->work_duration_min;
+        int rest = config->rest_duration_min;
+        if (hit.command == kRhythmWorkMinusCommand) work -= kRhythmWorkStepMin;
+        else if (hit.command == kRhythmWorkPlusCommand) work += kRhythmWorkStepMin;
+        else if (hit.command == kRhythmRestMinusCommand) rest -= kRhythmRestStepMin;
+        else rest += kRhythmRestStepMin;
+        if (Config_SaveRhythm(work, rest)) {
+            LOG_INFO(L"%ls", EdgeGlow_Text(L"节律已更新", L"Rhythm updated"));
+        } else {
+            LOG_WARN(L"%ls", EdgeGlow_Text(L"节律保存失败", L"Could not save rhythm"));
+        }
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+        return;
+    }
     if (hit.kind == HitKind::Command && g_commandTarget != nullptr) {
         UINT command = hit.command;
         if (command == kPauseToggleCommand) {
@@ -738,7 +924,20 @@ LRESULT CALLBACK LogWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     if (message==WM_KEYDOWN && wParam=='A' && (GetKeyState(VK_CONTROL)&0x8000)) {
         SendMessageW(hwnd,EM_SETSEL,0,-1); return 0;
     }
-    return CallWindowProcW(g_logProc,hwnd,message,wParam,lParam);
+    if (message == WM_MOUSEWHEEL) {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        if (delta != 0) {
+            ScrollLogByLines(-(delta / WHEEL_DELTA) * 3);
+        }
+        return 0;
+    }
+    const LRESULT result = CallWindowProcW(g_logProc,hwnd,message,wParam,lParam);
+    if (g_hwnd != nullptr &&
+        (message == WM_KEYDOWN || message == WM_KEYUP || message == WM_CHAR ||
+         message == WM_LBUTTONUP || message == WM_PASTE || message == WM_CLEAR)) {
+        InvalidateRect(g_hwnd, nullptr, FALSE);
+    }
+    return result;
 }
 
 LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -818,8 +1017,47 @@ LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
         }
         return 0;
 
+    case WM_MOUSEWHEEL: {
+        POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ScreenToClient(hwnd, &pt);
+        const RECT logRect = ToRect(g_layout.logArea);
+        if (PtInRect(&logRect, pt) && g_logEdit != nullptr) {
+            const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+            if (delta != 0) {
+                ScrollLogByLines(-(delta / WHEEL_DELTA) * 3);
+            }
+            return 0;
+        }
+        break;
+    }
+
     case WM_MOUSEMOVE: {
         const POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (g_logDragging) {
+            RECT track = ToRect(g_layout.logScroll);
+            const LogScrollState st = GetLogScrollState();
+            int thumbY = 0, thumbH = 0;
+            ComputeLogThumb(st, track, &thumbY, &thumbH);
+            const int travel = std::max(0, static_cast<int>(track.bottom - track.top) - thumbH);
+            const int maxFirst = std::max(0, st.totalLines - st.visibleLines);
+            int offset = pt.y - g_logDragOffset - static_cast<int>(track.top);
+            offset = std::clamp(offset, 0, travel);
+            const int first = travel <= 0 ? 0
+                                          : static_cast<int>(static_cast<double>(maxFirst) * offset / travel);
+            LogScrollTo(first);
+            return 0;
+        }
+        {
+            RECT scrollTrack = ToRect(g_layout.logScroll);
+            RECT hot = scrollTrack;
+            hot.left -= S(4);
+            hot.right += S(4);
+            const bool overScroll = PtInRect(&hot, pt) != FALSE;
+            if (overScroll != g_logScrollHot) {
+                g_logScrollHot = overScroll;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
         if (!g_trackingLeave) {
             TRACKMOUSEEVENT track = {};
             track.cbSize = sizeof(track);
@@ -838,8 +1076,9 @@ LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
 
     case WM_MOUSELEAVE:
         g_trackingLeave = false;
-        if (g_hoverIndex != -1) {
+        if (g_hoverIndex != -1 || g_logScrollHot) {
             g_hoverIndex = -1;
+            g_logScrollHot = false;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
@@ -851,11 +1090,50 @@ LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
         }
         break;
 
+    case WM_LBUTTONDOWN: {
+        const POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        RECT track = ToRect(g_layout.logScroll);
+        RECT hot = track;
+        hot.left -= S(4);
+        hot.right += S(4);
+        if (PtInRect(&hot, pt) && g_logEdit != nullptr) {
+            const LogScrollState st = GetLogScrollState();
+            if (st.totalLines > st.visibleLines) {
+                int thumbY = 0, thumbH = 0;
+                ComputeLogThumb(st, track, &thumbY, &thumbH);
+                if (pt.y >= thumbY && pt.y < thumbY + thumbH) {
+                    g_logDragging = true;
+                    g_logDragOffset = pt.y - thumbY;
+                    (void)SetCapture(hwnd);
+                } else {
+                    const int page = std::max(1, st.visibleLines - 1);
+                    LogScrollTo(st.firstVisible + (pt.y < thumbY ? -page : page));
+                }
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        break;
+    }
+
     case WM_LBUTTONUP: {
+        if (g_logDragging) {
+            g_logDragging = false;
+            (void)ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         const POINT pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         HandleHit(FindHitIndex(pt));
         return 0;
     }
+
+    case WM_CAPTURECHANGED:
+        if (g_logDragging) {
+            g_logDragging = false;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
 
     case WM_KEYDOWN:
         if (wParam == VK_ESCAPE) {
@@ -968,7 +1246,8 @@ bool StatusWindow_Init(HINSTANCE hInstance, SharedState* state, HWND commandTarg
 
     g_logFont=CreateFontW(-S(12),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Microsoft YaHei UI");
     g_logBrush=CreateSolidBrush(RGB(22,28,37));
-    g_logEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_VSCROLL|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,
+    // 不使用系统滚动条：由面板自绘深色滚动条（见 Render / WM_LBUTTONDOWN）。
+    g_logEdit=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL,
                             0,0,1,1,g_hwnd,reinterpret_cast<HMENU>(100),hInstance,nullptr);
     if (!g_logEdit || !g_logFont || !g_logBrush) {
         LOG_ERROR(L"Failed to create log view");

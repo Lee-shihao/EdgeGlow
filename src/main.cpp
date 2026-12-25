@@ -165,13 +165,20 @@ unsigned __stdcall WorkerThread(void* parameter)
     WorkStats stats;
     WorkStats_Load(&stats);
     WorkStats_RollDay(&stats, WorkStats_LocalDayKey());
+    const int initialWorkMin = config->work_duration_min > 0
+                                   ? config->work_duration_min
+                                   : EG_RHYTHM_WORK_DEFAULT_MIN;
+    const int initialRestMin = config->rest_duration_min > 0
+                                   ? config->rest_duration_min
+                                   : EG_RHYTHM_REST_DEFAULT_MIN;
     FatigueFSM fsm;
-    FatigueFSM_Init(&fsm, EG_WORK_DURATION_SEC, EG_REST_DURATION_SEC);
+    FatigueFSM_Init(&fsm, static_cast<float>(initialWorkMin) * 60.0f,
+                    static_cast<float>(initialRestMin) * 60.0f);
     FatigueState persisted{};
     if (FatigueState_Load(&persisted)) {
         FatigueFSM_SetScore(&fsm, FatigueState_ApplyOfflineDecay(
             persisted.fatigue_score, persisted.saved_at_unix_ms,
-            FatigueState_NowUnixMs(), EG_REST_DURATION_SEC));
+            FatigueState_NowUnixMs(), static_cast<float>(initialRestMin) * 60.0f));
     }
     PostureAnalyzer posture;
     Posture_Init(&posture);
@@ -223,6 +230,18 @@ unsigned __stdcall WorkerThread(void* parameter)
             continue;
         }
         const ULONGLONG cycleStart=GetTickCount64();
+        {
+            // 节律可在状态面板中调整：配置变化立即应用到当前状态机（无需重启）。
+            const EdgeGlowConfig* cfgNow=Config_Get();
+            const int workMin=cfgNow->work_duration_min>0?cfgNow->work_duration_min:EG_RHYTHM_WORK_DEFAULT_MIN;
+            const int restMin=cfgNow->rest_duration_min>0?cfgNow->rest_duration_min:EG_RHYTHM_REST_DEFAULT_MIN;
+            const float workSec=static_cast<float>(workMin)*60.0f;
+            const float restSec=static_cast<float>(restMin)*60.0f;
+            if(fsm.work_duration_sec!=workSec||fsm.rest_duration_sec!=restSec) {
+                FatigueFSM_SetDurations(&fsm,workSec,restSec);
+                LOG_INFO(L"Rhythm updated: work=%dmin rest=%dmin",workMin,restMin);
+            }
+        }
         if(state->reset_request.exchange(false)) {
             FatigueFSM_Reset(&fsm); Posture_Reset(&posture); postureReminder.reset();
             WorkStats_OnReset(&stats); lastFrameTick=0;
@@ -611,8 +630,8 @@ int EdgeGlowMain(HINSTANCE hInstance)
     LOG_INFO(L"EdgeGlow V%ls starting (build=%ls, launch=%ls)",
              EDGEGLOW_VERSION_TEXT, IsMockBuild() ? L"MOCK" : L"REAL",
              autostartLaunch ? L"autostart" : L"manual");
-    LOG_DEBUG(L"Built-in rhythm: work=%ds rest=%ds",
-             EG_WORK_DURATION_SEC, EG_REST_DURATION_SEC);
+    LOG_DEBUG(L"Rhythm (default 50/10): work=%dmin rest=%dmin",
+             Config_Get()->work_duration_min, Config_Get()->rest_duration_min);
     LOG_DEBUG(L"Paths: ini=%ls log=%ls", Config_GetIniPath(), Log_GetCurrentFilePath());
     if (PresenceDump_Enabled()) {
         LOG_INFO(L"Presence dump enabled (debug log level): frames saved to %ls\\presence",

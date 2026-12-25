@@ -188,6 +188,7 @@ if(EDGEGLOW_BUILD_TESTS)
         src/video_convert.cpp
         src/overlay_math.cpp
         src/debug_dump.c
+        src/update_check.cpp
     )
 
     set_target_properties(EdgeGlowTests PROPERTIES
@@ -232,7 +233,7 @@ if(EDGEGLOW_BUILD_TESTS)
         target_link_options(EdgeGlowTests PRIVATE --coverage)
     endif()
 
-    target_link_libraries(EdgeGlowTests PRIVATE user32 shell32)
+    target_link_libraries(EdgeGlowTests PRIVATE user32 shell32 winhttp)
 
     add_test(NAME EdgeGlowTests COMMAND EdgeGlowTests)
 endif()

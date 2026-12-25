@@ -293,3 +293,35 @@ TEST_CASE(Config_GlowPreferencesPersist)
     CHECK_TRUE(Config_Get()->glow_motion);
     CHECK_EQ(Config_Get()->glow_color_rgb,0xE88977);
 }
+
+TEST_CASE(Config_RhythmDefaultsClampAndPersist)
+{
+    ClearConfigFiles();
+    Config_Init();
+    const EdgeGlowConfig* cfg = Config_Get();
+    CHECK_EQ(cfg->work_duration_min, 50);
+    CHECK_EQ(cfg->rest_duration_min, 10);
+
+    CHECK_TRUE(Config_WriteAll());
+    const std::string bytes = ReadFileBytes(ExeIniPath());
+    CHECK_SCONTAINS(bytes, "WorkDurationMin=50");
+    CHECK_SCONTAINS(bytes, "RestDurationMin=10");
+
+    // 保存后立即生效并写盘，重载后保持。
+    CHECK_TRUE(Config_SaveRhythm(45, 15));
+    CHECK_EQ(Config_Get()->work_duration_min, 45);
+    CHECK_EQ(Config_Get()->rest_duration_min, 15);
+    CHECK_SCONTAINS(ReadFileBytes(ExeIniPath()), "WorkDurationMin=45");
+    CHECK_SCONTAINS(ReadFileBytes(ExeIniPath()), "RestDurationMin=15");
+    Config_Init();
+    CHECK_EQ(Config_Get()->work_duration_min, 45);
+    CHECK_EQ(Config_Get()->rest_duration_min, 15);
+
+    // 越界值夹取到允许范围。
+    CHECK_TRUE(Config_SaveRhythm(0, 0));
+    CHECK_EQ(Config_Get()->work_duration_min, EG_RHYTHM_WORK_MIN_MIN);
+    CHECK_EQ(Config_Get()->rest_duration_min, EG_RHYTHM_REST_MIN_MIN);
+    CHECK_TRUE(Config_SaveRhythm(9999, 9999));
+    CHECK_EQ(Config_Get()->work_duration_min, EG_RHYTHM_WORK_MAX_MIN);
+    CHECK_EQ(Config_Get()->rest_duration_min, EG_RHYTHM_REST_MAX_MIN);
+}

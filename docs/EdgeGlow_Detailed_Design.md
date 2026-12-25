@@ -1,7 +1,7 @@
 # EdgeGlow 详细设计（当前实现）
 
 - 目标平台：Windows 10 / 11 x64
-- 语言/技术栈：C11 / C++17，Win32 API，Media Foundation，GDI+，ONNX Runtime C API，WinHTTP（仅更新检查）
+- 语言/技术栈：C11 / C++17，Win32 API，Media Foundation，GDI+，ONNX Runtime C API，WinHTTP（更新检查与后台下载）
 - 版本对应：v1.3.0 + 二值在位判定 + 可选更新检查（2026-12-25）
 - 说明：本文描述**当前代码行为**，与源码不一致时以源码为准；历史版本变更见 `docs/EdgeGlow_v1.2.1_changes.md`、`docs/EdgeGlow_v1.2.2_changes.md`、`docs/EdgeGlow_v1.3.0_changes.md`。
 
@@ -49,9 +49,10 @@ Worker Thread（数据面）                       Main UI Thread（控制面）
    - 校准会话（`src/calibration.h`）：点击启动 30 秒内收集 5 个稳定样本且跨度 ≥ 4 秒，样本间宽度/比值偏差 > 10% 则重新累计；成功取中位数写入 `GeometryVersion=2` 基准；画面宽高比变化时自动失效并要求重新校准。
 6. **工作负荷状态机**（`src/fatigue_fsm.c`）：
    - 证据二值；连续性要求 `dt>0 && dt<=45s`；同一证据连续 2 帧且跨度 ≥ 3 秒才 `settled=true` 结算本区间（首帧/切换帧/长缺口不结算，`interval_sec=0`）；
-   - `PRESENT`：`work_load += (100/3000)*dt`（50 分钟工作节律）；`ABSENT`：`work_load -= (100/600)*dt`（10 分钟恢复节律），离席累计 ≥ 600 秒清零；`fatigue_score = work_load`；
+   - 工作/休息节律可在状态面板配置（默认 50 分钟工作 / 10 分钟休息；`WorkDurationMin` 5–240、`RestDurationMin` 5–120）；配置变化在下一采样周期生效（`FatigueFSM_SetDurations`）；
+   - `PRESENT`：`work_load += (100/work_sec)*dt`；`ABSENT`：`work_load -= (100/rest_sec)*dt`，离席累计 ≥ `rest_sec` 清零；`fatigue_score = work_load`；
    - 提醒迟滞：`>=100` 触发 `reminder_active`，`<=60` 解除；`reminder_fired` 仅上升沿；
-   - 姿态附加负荷独立累计/恢复（50/3000 增长、100/600 恢复），姿态不可用不影响基础负荷；
+   - 姿态附加负荷独立累计/恢复（`50/work_sec` 增长、`100/rest_sec` 恢复），姿态不可用不影响基础负荷；
    - 未结算帧展示状态沿用已确认 `presence`（`NORMAL_WORK` / `AWAY_RESTING`），不产生 UNKNOWN 展示态。
 7. **统计与遥测**（`src/work_stats.c`、`src/diagnostics.cpp`）：
    - `WorkStats` 按 `work_sec/rest_sec/poor_posture_sec/unknown_sec/streak/reminder_count/sample_count/last_score` 记录当日数据，约每 30 秒和重要事件保存；`unknown_sec` 字段保留兼容旧数据，新逻辑下不再产生；
@@ -70,25 +71,26 @@ Worker Thread（数据面）                       Main UI Thread（控制面）
 
 ## 4. 界面、托盘与配置
 
-- **状态面板**（`src/status_window.cpp`）：680×824 基准布局，1 秒刷新；显示估计剩余时间/状态/采样信息、操作按钮、今日统计、提醒设置（颜色/静态）和最近记录（16 条，只读多行编辑框，内容不变不重绘）。
-- **托盘菜单**（`src/tray_win32.cpp`、`src/tray_menu.cpp`）：打开面板、暂停/恢复、校准、重置负荷、开机自启、自动检查更新（开关）、检查更新/下载新版本、支持捐赠、关注项目、退出；深色自绘菜单，失败回退系统菜单。托盘气泡通知更新结果。
+- **状态面板**（`src/status_window.cpp`）：680×860 基准布局，1 秒刷新；显示估计剩余时间/状态/采样信息、操作按钮、今日统计、节律设置（工作/休息分钟数 +/− 步进，默认 50/10）、提醒设置（颜色/静态）和最近记录（16 条，只读多行编辑框，内容不变不重绘；自绘深色滚动条替代系统滚动条，支持滚轮、拖动、翻页）。
+- **托盘菜单**（`src/tray_win32.cpp`、`src/tray_menu.cpp`）：打开面板、暂停/恢复、校准、重置负荷、开机自启、自动检查更新（开关）、检查更新 / 正在下载更新 / 安装更新并重启 / 重试下载、打开发布页面、支持捐赠、关注项目、退出；深色自绘菜单，失败回退系统菜单。托盘气泡通知更新状态（发现→下载中→已就绪可点击安装）。
 - **配置**（`src/config.c`）：优先 exe 同级 `edgeglow.ini`，写入失败回退 `%LOCALAPPDATA%\EdgeGlow\edgeglow.ini`。
-  - `[General]`：`SampleIntervalSec=5`（1–30）、`LogLevel=2`（0 TRACE–4 ERROR）、`AutoCheckUpdate=0`
+  - `[General]`：`SampleIntervalSec=5`（1–30）、`LogLevel=2`（0 TRACE–4 ERROR）、`WorkDurationMin=50`（5–240）、`RestDurationMin=10`（5–120）、`AutoCheckUpdate=0`
   - `[Overlay]`：`GlowColorRGB=15239543`（0xE88977）、`MinWidthPx=12`、`MaxWidthPx=28`、`MaxAlpha=120`、`Motion=1`
   - `[Calibration]`：`HasBaseline`、`BaseShoulderWidth`、`BaseNeckDy`、`AspectRatio`、`GeometryVersion=2`
 - **持久化**：`%LOCALAPPDATA%\EdgeGlow\fatigue-state.bin`（魔术字 + CRC32，记录保存时间，启动时按离线时长做恢复衰减）与 `work-stats.bin`（v2，CRC32，兼容 v1）；原子写入（临时文件替换）。
 - **日志**：`%LOCALAPPDATA%\EdgeGlow\logs\edgeglow-YYYYMMDD.log` 按日滚动，单文件默认 8 MiB 轮转；DEBUG/TRACE 级别额外把 192×192 判定帧以 PPM 保存到 `logs\presence\`（滚动最多 200 帧），切回 INFO 停止。
 
-## 5. 更新检查（可选）
+## 5. 更新检查与后台下载（可选）
 
-- 仅在用户开启自动检查后联网：`src/update_check.cpp` 通过 WinHTTP HTTPS GET `https://api.github.com/repos/Lee-shihao/EdgeGlow/releases/latest`，5 秒超时、64KB 上限、仅解析 `tag_name`，与本地 `version.h` 做 4 段版本比较；
+- 仅在用户开启自动检查后自动联网，或手动点「检查更新」：`src/update_check.cpp` 通过 WinHTTP（`WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY`，自动使用系统/IE 代理设置）HTTPS GET `https://api.github.com/repos/Lee-shihao/EdgeGlow/releases/latest`，5 秒超时、64KB 上限、仅解析 `tag_name`，与本地 `version.h` 做 4 段版本比较；
 - 后台线程：启动后延迟 15 秒首次检查，之后每 24 小时一次；默认关闭（`AutoCheckUpdate=0`），托盘菜单可开关或手动检查；
-- 发现新版本：托盘气泡 + 菜单项，点击打开官方 Release 页面，由用户自行下载安装；应用不下载或执行可执行载荷。请求不含摄像头画面、使用数据或设备标识。
+- 发现新版本：后台线程自动下载对应 Release 资产（`EdgeGlow-Setup-<ver>.exe`，便携版为 `EdgeGlow-Portable-<ver>.exe`）到 `%LOCALAPPDATA%\EdgeGlow\updates\`：HTTPS 自动跟随 GitHub 重定向、写 `.part` 临时文件、校验 HTTP 200 / 大小 / PE 头（MZ）后原子替换；失败时提示并可在菜单重试或打开下载页；
+- 下载完成后托盘气泡提示「已就绪」，点击气泡或菜单「安装更新并重启」即可：标准版以 `/S --dir=<当前目录> --no-desktop --run`（自启关闭时附 `--no-autostart`）静默升级并自动重启；便携版启动下载的 Portable 包完成覆盖与重启。请求不含摄像头画面、使用数据或设备标识。
 
 ## 6. 安装与交付
 
 - 安装版/便携版为自打包的可执行载荷（`installer/setup_main.cpp`、`tools/package.py`）：
-  - 安装默认路径 `%LOCALAPPDATA%\Programs\EdgeGlow`，创建开始菜单/桌面快捷方式与 `Run` 自启项，写入卸载注册表项；支持 `/S`（或 `--silent`）静默安装/卸载、`--no-autostart`、`--no-desktop`、`--portable`；
+  - 安装默认路径 `%LOCALAPPDATA%\Programs\EdgeGlow`，创建开始菜单/桌面快捷方式与 `Run` 自启项，写入卸载注册表项；支持 `/S`（或 `--silent`）静默安装/卸载、`--no-autostart`、`--no-desktop`、`--portable`、`--run`（静默安装成功后自动启动新版本，用于应用内更新）；
   - 静默安装前会尝试优雅关闭已安装的旧版进程（超时后强制结束）；
   - 便携版按文件名 `Portable` 或 `--portable` 走免安装解压启动流程。
 - 构建：`CMakeLists.txt`（CMake ≥ 3.20，MSVC `/MT` 或 MinGW-w64，C++17）；`edgeglow-package` 目标调用 `tools/package.py` 产出 `dist/EdgeGlow-Setup-<version>.exe` 与便携版。
@@ -96,7 +98,7 @@ Worker Thread（数据面）                       Main UI Thread（控制面）
 
 ## 7. 测试与验证
 
-- 单元测试：`EdgeGlowTests`（`tests/`），覆盖在位二值判定、姿态几何、校准会话、状态机确认/边界/长缺口、提醒迟滞、统计持久化、配置回退、日志、诊断、图像转换、光晕参数、更新版本解析等；当前 85/85 通过。
+- 单元测试：`EdgeGlowTests`（`tests/`），覆盖在位二值判定、姿态几何、校准会话、状态机确认/边界/长缺口、提醒迟滞、统计持久化、配置回退、日志、诊断、图像转换、光晕参数、更新版本解析等；当前 88/88 通过。
 - 构建与测试命令（MinGW 示例）：
 
 ```powershell
@@ -115,7 +117,7 @@ cmake --build build-real --target test
 - 工作负荷是产品提醒进度，不是医学意义上的疲劳或脊柱角度测量；“前倾/低头”是基于二维关键点相对校准基准的代理指标。
 - 识别受取景、光照、遮挡、相机角度与个人校准影响；暗光/遮挡按二值设计归入离席恢复，用户可接受该噪声或用「暂停提醒」手动控制。
 - 系统锁屏/休眠不采样；摄像头被会议软件占用时静默冻结计时；全屏独占时抑制可见提醒。
-- 自动更新检查默认关闭，开启后仅访问 GitHub Releases 版本接口；打开 Release 页面后的下载、安装与安全提示由系统与用户完成。
+- 自动更新检查默认关闭，开启后访问 GitHub Releases 接口并在后台下载安装包到本地更新目录；安装由用户点击气泡/菜单触发（标准版静默升级并自动重启，便携版运行下载的 Portable 包）。
 
 ## 9. 文档索引
 

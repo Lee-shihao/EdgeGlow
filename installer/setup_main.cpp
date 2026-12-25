@@ -81,6 +81,7 @@ struct Options {
     bool silent = false;
     bool desktopShortcut = true;
     bool autoStart = true;
+    bool runAfterInstall = false;  // 静默更新安装完成后自动启动新版本
     std::wstring installDir;
 };
 
@@ -1406,6 +1407,8 @@ bool ParseCommandLine(Options& opt)
             opt.desktopShortcut = false;
         } else if (_wcsicmp(arg.c_str(), L"--no-autostart") == 0) {
             opt.autoStart = false;
+        } else if (_wcsicmp(arg.c_str(), L"--run") == 0) {
+            opt.runAfterInstall = true;
         } else if (arg.rfind(L"--dir=", 0) == 0) {
             dirOverride = arg.substr(6);
         }
@@ -1436,6 +1439,12 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int showCmd)
             ok = Install(opt, message);
         } else {
             ok = Uninstall(message);
+        }
+        if (ok && opt.mode == Mode::Install && opt.silent && opt.runAfterInstall) {
+            // 应用内更新：静默安装完成后自动启动新版本（低摩擦重启）。
+            const std::wstring installedExe = JoinPath(opt.installDir, kExeName);
+            (void)ShellExecuteW(nullptr, L"open", installedExe.c_str(), nullptr,
+                                opt.installDir.c_str(), SW_SHOWNORMAL);
         }
         if (!ok) {
             OutputDebugStringW(message.c_str());

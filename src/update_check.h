@@ -115,7 +115,27 @@ inline bool ExtractTag(const char* json, size_t length, char* out, size_t capaci
 // 网络/解析/超时等任何失败均返回 false，调用方静默忽略。
 bool FetchLatestVersion(std::string* out_version);
 
-// 打开官方 Release 页面，由用户完成下载与安装。
+// 依据 GitHub Release 资产命名规则生成安装包下载地址：
+//   https://github.com/Lee-shihao/EdgeGlow/releases/download/v<ver>/EdgeGlow-Setup-<ver>.exe
+//   portable=true 时使用 EdgeGlow-Portable-<ver>.exe。
+std::string BuildInstallerUrl(const std::string& version, bool portable);
+
+// 本地安装包文件名（EdgeGlow-Setup-<ver>.exe / EdgeGlow-Portable-<ver>.exe）。
+std::wstring LocalInstallerFileName(const std::string& version, bool portable);
+
+// 本地更新下载目录：%LOCALAPPDATA%\EdgeGlow\updates
+std::wstring UpdatesDirectory();
+
+// 后台下载更新安装包到 UpdatesDirectory()，成功返回 true 并写出本地完整路径。
+// 下载使用 HTTPS（自动跟随 GitHub 重定向），写入临时 .part 后原子替换；
+// 校验 HTTP 200、文件大小与 PE 头（MZ）。失败时 out_error 给出简要原因。
+bool DownloadInstaller(const std::string& version, bool portable,
+                       std::wstring* out_path, std::wstring* out_error);
+
+// 删除 updates 目录中除 keep_version 外的旧安装包（含残留 .part）。
+void CleanupOldDownloads(const std::string& keep_version);
+
+// 打开官方 Release 页面（作为下载失败时的手动回退）。
 void OpenReleasePage(HWND owner);
 
 const wchar_t* ReleasePageUrl();

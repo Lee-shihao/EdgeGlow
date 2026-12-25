@@ -8,9 +8,19 @@
 extern "C" {
 #endif
 
+// 工作/休息节律（分钟）：默认采用 50 分钟工作 / 10 分钟休息的建议节律，可在状态面板中配置。
+#define EG_RHYTHM_WORK_DEFAULT_MIN 50
+#define EG_RHYTHM_REST_DEFAULT_MIN 10
+#define EG_RHYTHM_WORK_MIN_MIN 5
+#define EG_RHYTHM_WORK_MAX_MIN 240
+#define EG_RHYTHM_REST_MIN_MIN 5
+#define EG_RHYTHM_REST_MAX_MIN 120
+
 typedef struct EdgeGlowConfig {
     int   sample_interval_sec;  // 摄像头间歇采样周期，默认 5
     int   log_level;            // 0 TRACE ~ 4 ERROR，默认 2 INFO
+    int   work_duration_min;    // 工作节律（分钟），默认 50
+    int   rest_duration_min;    // 休息节律（分钟），默认 10
 
     int   glow_color_rgb;       // 0x00RRGGBB，默认 0x00E88977
     int   min_width_px;         // 初始光晕宽度，默认 12
@@ -44,6 +54,8 @@ bool Config_WriteBaseline(float shoulder_width, float neck_dy, float aspect_rati
 bool Config_SaveLogLevel(int log_level);
 bool Config_SaveGlow(int color_rgb, bool motion);
 bool Config_SaveAutoCheckUpdate(bool enabled);
+// 持久化工作/休息节律（分钟）；越界值会被夹取到允许范围。
+bool Config_SaveRhythm(int work_min, int rest_min);
 
 #ifdef __cplusplus
 }

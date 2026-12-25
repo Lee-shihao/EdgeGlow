@@ -2,6 +2,7 @@
 #define EDGEGLOW_FATIGUE_FSM_H
 #include "posture.h"
 #include <stdbool.h>
+// 默认节律：50 分钟工作 / 10 分钟休息（可在配置与状态面板中调整）。
 #define EG_WORK_DURATION_SEC 3000
 #define EG_REST_DURATION_SEC 600
 #define EG_AWAY_CONFIRM_SAMPLES 2
@@ -43,6 +44,8 @@ typedef struct FatigueFSM {
     PostureFlags last_flags;
 } FatigueFSM;
 void FatigueFSM_Init(FatigueFSM* fsm, float work_duration_sec, float rest_duration_sec);
+// 运行期调整工作/休息节律（秒）；非法值保持原值。
+void FatigueFSM_SetDurations(FatigueFSM* fsm, float work_duration_sec, float rest_duration_sec);
 void FatigueFSM_Reset(FatigueFSM* fsm);
 void FatigueFSM_SetScore(FatigueFSM* fsm, float score);
 float FatigueFSM_GetScore(const FatigueFSM* fsm);

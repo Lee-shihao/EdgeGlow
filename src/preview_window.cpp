@@ -464,7 +464,7 @@ void Render(Graphics& g, int width, int height)
         (void)swprintf(rhythmText, 64,
                        EdgeGlow_Text(L"%d/%d 节律 · 工作负荷 %.0f",
                                      L"%d/%d rhythm · Load %.0f"),
-                       EG_WORK_DURATION_SEC / 60, EG_REST_DURATION_SEC / 60, score);
+                       Config_Get()->work_duration_min, Config_Get()->rest_duration_min, score);
         DrawTextRect(g, rhythmText, g_layout.hintLine, *g_smallFont, kColorTextMuted,
                      StringAlignmentFar);
     }

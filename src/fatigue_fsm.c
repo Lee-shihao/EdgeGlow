@@ -15,6 +15,12 @@ void FatigueFSM_Reset(FatigueFSM* fsm)
 {
     if (fsm) FatigueFSM_Init(fsm, fsm->work_duration_sec, fsm->rest_duration_sec);
 }
+void FatigueFSM_SetDurations(FatigueFSM* fsm, float work, float rest)
+{
+    if (!fsm) return;
+    if (isfinite(work) && work > 1.0f) fsm->work_duration_sec = work;
+    if (isfinite(rest) && rest > 1.0f) fsm->rest_duration_sec = rest;
+}
 void FatigueFSM_SetScore(FatigueFSM* fsm, float score)
 {
     if (!fsm) return;

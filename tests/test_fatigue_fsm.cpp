@@ -196,3 +196,21 @@ TEST_CASE(PostureReminder_PersistenceCooldownAndUnknownReset) {
     CHECK_FALSE(r.update(30000,5,false,f));
     CHECK_FALSE(r.update(35000,5,true,f));
 }
+
+TEST_CASE(Fatigue_SetDurationsUpdatesRate) {
+    FatigueFSM f;FatigueFSM_Init(&f,3000,600);
+    step(f,PRESENCE_EVIDENCE_PRESENT,0);
+    step(f,PRESENCE_EVIDENCE_PRESENT,5);
+    // 调整为测试节律后，后续结算区间按新工作日长计算速率（100/100*5=5）。
+    FatigueFSM_SetDurations(&f,100,50);
+    CHECK_NEAR(f.work_duration_sec,100,1e-4f);
+    CHECK_NEAR(f.rest_duration_sec,50,1e-4f);
+    const double before=f.load.work_load;
+    step(f,PRESENCE_EVIDENCE_PRESENT,5);
+    CHECK_NEAR((float)(f.load.work_load-before),5.0f,1e-4f);
+    // 非法值保持原值。
+    FatigueFSM_SetDurations(&f,-1,0);
+    CHECK_NEAR(f.work_duration_sec,100,1e-4f);
+    CHECK_NEAR(f.rest_duration_sec,50,1e-4f);
+    FatigueFSM_SetDurations(nullptr,100,50);
+}

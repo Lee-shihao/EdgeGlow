@@ -57,12 +57,92 @@ HANDLE g_updateStopEvent = nullptr;
 HANDLE g_updateManualEvent = nullptr;
 HANDLE g_updateThread = nullptr;
 std::atomic<bool> g_autoCheckUpdate{false};
-bool g_updateAvailable = false;
+
+enum class UpdateState { Idle, Downloading, Ready, Failed };
+UpdateState g_updateState = UpdateState::Idle;
 std::wstring g_latestVersion;
+std::wstring g_downloadedVersion;
+std::wstring g_updateInstallerPath;
 std::wstring g_notifiedVersion;
+
+struct UpdateNotice {
+    enum class Kind { Available, Downloaded, Failed, UpToDate };
+    Kind kind = Kind::UpToDate;
+    bool manual = false;
+    std::string version;
+    std::wstring path;
+    std::wstring error;
+};
 
 constexpr ULONGLONG kUpdateFirstDelayMs = 15000;
 constexpr ULONGLONG kUpdateIntervalMs = 24ULL * 3600 * 1000;
+
+std::wstring Utf8ToWide(const std::string& text)
+{
+    if (text.empty()) {
+        return std::wstring();
+    }
+    const int len = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, nullptr, 0);
+    if (len <= 1) {
+        return std::wstring();
+    }
+    std::wstring wide(static_cast<size_t>(len) - 1, L'\0');
+    (void)MultiByteToWideChar(CP_UTF8, 0, text.c_str(), -1, &wide[0], len);
+    return wide;
+}
+
+std::wstring CurrentExeDirectory()
+{
+    wchar_t modulePath[MAX_PATH] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) {
+        return std::wstring();
+    }
+    std::wstring path(modulePath, len);
+    const size_t slash = path.find_last_of(L'\\');
+    if (slash == std::wstring::npos) {
+        return std::wstring();
+    }
+    return path.substr(0, slash);
+}
+
+bool IsPortableInstall()
+{
+    const std::wstring dir = CurrentExeDirectory();
+    if (dir.empty()) {
+        return false;
+    }
+    const std::wstring marker = dir + L"\\portable.version";
+    return GetFileAttributesW(marker.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool FileExistsNonEmpty(const std::wstring& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA data = {};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+        return false;
+    }
+    if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        return false;
+    }
+    const unsigned long long size =
+        (static_cast<unsigned long long>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    return size > 512ULL * 1024ULL;
+}
+
+void PostUpdateNotice(HWND hwnd, UpdateNotice* notice)
+{
+    if (notice == nullptr) {
+        return;
+    }
+    if (IsWindow(hwnd) &&
+        PostMessageW(hwnd, EG_UPDATE_RESULT_MESSAGE, 0, reinterpret_cast<LPARAM>(notice)) != FALSE) {
+        return;  // payload 由 UI 线程释放
+    }
+    delete notice;
+}
+
+void InstallDownloadedUpdate(HWND hwnd);
 
 long long NowTicks()
 {
@@ -325,17 +405,121 @@ unsigned __stdcall UpdateCheckThread(void* parameter)
         const bool ok = UpdateCheck::FetchLatestVersion(&version);
         nextCheckTick = GetTickCount64() + kUpdateIntervalMs;
 
-        const WPARAM result = (ok ? 1u : 0u) | (manual ? 2u : 0u);
-        std::string* payload = ok ? new std::string(version) : nullptr;
-        if (IsWindow(hwnd) &&
-            PostMessageW(hwnd, EG_UPDATE_RESULT_MESSAGE, result,
-                         reinterpret_cast<LPARAM>(payload)) != FALSE) {
-            // payload 由 UI 线程释放
+        if (!ok) {
+            if (manual) {
+                UpdateNotice* notice = new UpdateNotice();
+                notice->kind = UpdateNotice::Kind::UpToDate;
+                notice->manual = true;
+                notice->error = L"check failed";
+                PostUpdateNotice(hwnd, notice);
+            }
+            continue;
+        }
+
+        const int local[4] = {EDGEGLOW_VERSION_MAJOR, EDGEGLOW_VERSION_MINOR,
+                              EDGEGLOW_VERSION_PATCH, EDGEGLOW_VERSION_BUILD};
+        int remote[4] = {};
+        const bool newer = UpdateCheck::ParseVersion(version.c_str(), remote) &&
+                           UpdateCheck::IsNewer(remote, local);
+        if (!newer) {
+            UpdateNotice* notice = new UpdateNotice();
+            notice->kind = UpdateNotice::Kind::UpToDate;
+            notice->manual = manual;
+            PostUpdateNotice(hwnd, notice);
+            continue;
+        }
+
+        // 发现新版本：先通知界面（提示“正在后台下载”），再在本线程完成下载。
+        {
+            UpdateNotice* notice = new UpdateNotice();
+            notice->kind = UpdateNotice::Kind::Available;
+            notice->manual = manual;
+            notice->version = version;
+            PostUpdateNotice(hwnd, notice);
+        }
+
+        const bool portable = IsPortableInstall();
+        const std::wstring expectedPath = UpdateCheck::UpdatesDirectory() + L"\\" +
+            UpdateCheck::LocalInstallerFileName(version, portable);
+        std::wstring downloadedPath;
+        std::wstring error;
+        bool downloaded = false;
+        if (FileExistsNonEmpty(expectedPath)) {
+            downloadedPath = expectedPath;
+            downloaded = true;
         } else {
-            delete payload;
+            downloaded = UpdateCheck::DownloadInstaller(version, portable, &downloadedPath, &error);
+        }
+        if (downloaded) {
+            UpdateCheck::CleanupOldDownloads(version);
+            UpdateNotice* notice = new UpdateNotice();
+            notice->kind = UpdateNotice::Kind::Downloaded;
+            notice->manual = manual;
+            notice->version = version;
+            notice->path = downloadedPath;
+            PostUpdateNotice(hwnd, notice);
+        } else {
+            UpdateNotice* notice = new UpdateNotice();
+            notice->kind = UpdateNotice::Kind::Failed;
+            notice->manual = manual;
+            notice->version = version;
+            notice->error = error;
+            PostUpdateNotice(hwnd, notice);
         }
     }
     return 0;
+}
+
+// 安装已下载的更新并退出当前实例（由托盘菜单 / 通知点击触发）。
+void InstallDownloadedUpdate(HWND hwnd)
+{
+    if (g_updateState != UpdateState::Ready || g_updateInstallerPath.empty()) {
+        return;
+    }
+    if (!FileExistsNonEmpty(g_updateInstallerPath)) {
+        g_updateState = UpdateState::Failed;
+        LOG_WARN(L"Update installer missing: %ls", g_updateInstallerPath.c_str());
+        ShowBalloon(hwnd,
+                    EdgeGlow_Text(L"EdgeGlow 更新", L"EdgeGlow update"),
+                    EdgeGlow_Text(L"更新安装包丢失，请重新下载", L"Update installer is missing; please retry"));
+        return;
+    }
+    const std::wstring dir = CurrentExeDirectory();
+    const bool portable = IsPortableInstall();
+    BOOL launched = FALSE;
+    if (portable) {
+        // 便携版：下载的 Portable 包会自行停止旧进程、解压到便携目录并启动新版本。
+        launched = reinterpret_cast<INT_PTR>(ShellExecuteW(
+                       hwnd, L"open", g_updateInstallerPath.c_str(), nullptr,
+                       dir.c_str(), SW_SHOWNORMAL)) > 32;
+    } else {
+        // 标准版：静默安装到当前目录，保留现有快捷方式与自启状态，安装后自动启动。
+        std::wstring args = L"/S --no-desktop --run";
+        if (!IsAutoStartEnabled()) {
+            args += L" --no-autostart";
+        }
+        if (!dir.empty()) {
+            wchar_t dirArg[MAX_PATH + 16] = {};
+            (void)swprintf(dirArg, MAX_PATH + 16, L" --dir=\"%ls\"", dir.c_str());
+            args += dirArg;
+        }
+        launched = reinterpret_cast<INT_PTR>(ShellExecuteW(
+                       hwnd, L"open", g_updateInstallerPath.c_str(), args.c_str(),
+                       nullptr, SW_SHOWNORMAL)) > 32;
+    }
+    if (!launched) {
+        LOG_WARN(L"Update install launch failed");
+        ShowBalloon(hwnd,
+                    EdgeGlow_Text(L"EdgeGlow 更新", L"EdgeGlow update"),
+                    EdgeGlow_Text(L"无法启动安装程序，请手动运行已下载的安装包",
+                                  L"Could not start the installer; run the downloaded setup manually"));
+        UpdateCheck::OpenReleasePage(hwnd);
+        return;
+    }
+    LOG_INFO(L"Update install launched (%ls): %ls", portable ? L"portable" : L"setup",
+             g_updateInstallerPath.c_str());
+    // 让安装程序可以替换正在运行的程序文件：正常退出当前实例。
+    (void)PostMessageW(hwnd, WM_CLOSE, 0, 0);
 }
 
 void CycleLogLevel()
@@ -414,7 +598,7 @@ void BuildTrayMenuModel(TrayMenuModel& model)
     }
 
     auto addCommand = [&model](UINT command, const wchar_t* label,
-                               const wchar_t* detail, bool checked) {
+                               const wchar_t* detail, bool checked, bool enabled = true) {
         TrayMenuItem item;
         item.kind = TrayMenuItem::Kind::Command;
         item.command = command;
@@ -423,6 +607,7 @@ void BuildTrayMenuModel(TrayMenuModel& model)
             item.detail = detail;
         }
         item.checked = checked;
+        item.enabled = enabled;
         model.items.push_back(item);
     };
     auto addSeparator = [&model]() {
@@ -467,12 +652,29 @@ void BuildTrayMenuModel(TrayMenuModel& model)
                EdgeGlow_Text(L"自动检查更新", L"Auto-check updates"),
                EdgeGlow_Text(L"每 24 小时", L"Every 24 hours"),
                g_autoCheckUpdate.load());
-    if (g_updateAvailable) {
+    if (g_updateState == UpdateState::Downloading) {
         wchar_t detail[64] = {};
-        (void)swprintf(detail, 64, EdgeGlow_Text(L"新版本 %ls", L"Version %ls"),
-                       g_latestVersion.c_str());
+        (void)swprintf(detail, 64, L"v%ls", g_latestVersion.c_str());
+        addCommand(EG_CMD_CHECK_UPDATE,
+                   EdgeGlow_Text(L"正在下载更新…", L"Downloading update..."),
+                   detail, false, false);
+    } else if (g_updateState == UpdateState::Ready) {
+        wchar_t label[96] = {};
+        (void)swprintf(label, 96,
+                       EdgeGlow_Text(L"安装更新 v%ls 并重启", L"Install v%ls and restart"),
+                       g_downloadedVersion.c_str());
+        addCommand(EG_CMD_INSTALL_UPDATE, label,
+                   EdgeGlow_Text(L"已下载", L"Ready"), false);
         addCommand(EG_CMD_OPEN_RELEASE,
-                   EdgeGlow_Text(L"下载新版本", L"Download update"), detail, false);
+                   EdgeGlow_Text(L"打开发布页面", L"Open release page"), L"", false);
+    } else if (g_updateState == UpdateState::Failed) {
+        wchar_t detail[64] = {};
+        (void)swprintf(detail, 64, L"v%ls", g_latestVersion.c_str());
+        addCommand(EG_CMD_DOWNLOAD_UPDATE,
+                   EdgeGlow_Text(L"重试下载更新", L"Retry update download"),
+                   detail, false);
+        addCommand(EG_CMD_OPEN_RELEASE,
+                   EdgeGlow_Text(L"打开下载页面", L"Open download page"), L"", false);
     } else {
         addCommand(EG_CMD_CHECK_UPDATE,
                    EdgeGlow_Text(L"检查更新", L"Check for updates"), L"", false);
@@ -598,8 +800,8 @@ void Tray_OnTrayIconMessage(HWND hwnd, LPARAM lParam)
         ShowTrayMenu(hwnd);
     } else if (lParam == WM_LBUTTONDBLCLK) {
         (void)PostMessageW(hwnd, EG_SHOW_PANEL_MESSAGE, 0, 0);
-    } else if (lParam == NIN_BALLOONUSERCLICK && g_updateAvailable) {
-        UpdateCheck::OpenReleasePage(hwnd);
+    } else if (lParam == NIN_BALLOONUSERCLICK && g_updateState == UpdateState::Ready) {
+        InstallDownloadedUpdate(hwnd);
     }
 }
 
@@ -662,9 +864,13 @@ void Tray_OnCommand(HWND hwnd, WPARAM wParam, SharedState* state)
         break;
     }
     case EG_CMD_CHECK_UPDATE:
-        if (g_updateManualEvent != nullptr) {
+    case EG_CMD_DOWNLOAD_UPDATE:
+        if (g_updateState != UpdateState::Downloading && g_updateManualEvent != nullptr) {
             (void)SetEvent(g_updateManualEvent);
         }
+        break;
+    case EG_CMD_INSTALL_UPDATE:
+        InstallDownloadedUpdate(hwnd);
         break;
     case EG_CMD_OPEN_RELEASE:
         UpdateCheck::OpenReleasePage(hwnd);
@@ -740,7 +946,7 @@ void Tray_OnSessionChange(HWND hwnd, WPARAM wParam, SharedState* state)
         LOG_INFO(L"Session unlocked after %lld seconds", elapsed);
         bool resetRequested = false;
         if (g_systemSuspended.load() &&
-            elapsed >= static_cast<long long>(EG_REST_DURATION_SEC)) {
+            elapsed >= static_cast<long long>(Config_Get()->rest_duration_min) * 60LL) {
             resetRequested = true;
             LOG_INFO(L"Lock duration reached built-in rest duration: fatigue reset requested");
         }
@@ -773,7 +979,7 @@ bool Tray_OnPowerBroadcast(HWND hwnd, WPARAM wParam, SharedState* state)
         LOG_INFO(L"System resumed after %lld seconds", elapsed);
         bool resetRequested = false;
         if (g_systemSuspended.load() &&
-            elapsed >= static_cast<long long>(EG_REST_DURATION_SEC)) {
+            elapsed >= static_cast<long long>(Config_Get()->rest_duration_min) * 60LL) {
             resetRequested = true;
             LOG_INFO(L"Suspend duration reached built-in rest duration: fatigue reset requested");
         }
@@ -831,34 +1037,34 @@ void Tray_UpdateStatusText(float score, const wchar_t* posture,
 
 void Tray_OnUpdateResult(HWND hwnd, WPARAM wParam, LPARAM lParam, SharedState* state)
 {
+    (void)wParam;
     (void)state;
-    const bool ok = (wParam & 1u) != 0;
-    const bool manual = (wParam & 2u) != 0;
-    std::string* payload = reinterpret_cast<std::string*>(lParam);
-    const std::string versionText = payload != nullptr ? *payload : std::string();
-    delete payload;
+    UpdateNotice* notice = reinterpret_cast<UpdateNotice*>(lParam);
+    if (notice == nullptr) {
+        return;
+    }
+    const UpdateNotice::Kind kind = notice->kind;
+    const bool manual = notice->manual;
+    const std::string versionText = notice->version;
+    const std::wstring path = notice->path;
+    const std::wstring error = notice->error;
+    delete notice;
 
-    if (!ok) {
-        LOG_INFO(L"Update check: no response or request failed");
-        if (manual) {
-            ShowBalloon(hwnd,
-                        EdgeGlow_Text(L"EdgeGlow 更新", L"EdgeGlow update"),
-                        EdgeGlow_Text(L"暂时无法连接 GitHub，请稍后再试",
-                                      L"Could not reach GitHub; try again later"));
+    if (kind == UpdateNotice::Kind::UpToDate) {
+        if (!error.empty()) {
+            LOG_INFO(L"Update check: request failed");
+            if (manual) {
+                ShowBalloon(hwnd,
+                            EdgeGlow_Text(L"EdgeGlow 更新", L"EdgeGlow update"),
+                            EdgeGlow_Text(L"暂时无法连接 GitHub，请稍后再试",
+                                          L"Could not reach GitHub; try again later"));
+            }
+            return;
         }
-        return;
-    }
-
-    const int local[4] = {EDGEGLOW_VERSION_MAJOR, EDGEGLOW_VERSION_MINOR,
-                          EDGEGLOW_VERSION_PATCH, EDGEGLOW_VERSION_BUILD};
-    int remote[4] = {};
-    if (!UpdateCheck::ParseVersion(versionText.c_str(), remote)) {
-        LOG_WARN(L"Update check: invalid version tag");
-        return;
-    }
-    if (!UpdateCheck::IsNewer(remote, local)) {
-        g_updateAvailable = false;
+        g_updateState = UpdateState::Idle;
         g_latestVersion.clear();
+        g_downloadedVersion.clear();
+        g_updateInstallerPath.clear();
         g_notifiedVersion.clear();
         LOG_INFO(L"Update check: up to date (version=%ls)", EDGEGLOW_VERSION_TEXT);
         if (manual) {
@@ -869,23 +1075,51 @@ void Tray_OnUpdateResult(HWND hwnd, WPARAM wParam, LPARAM lParam, SharedState* s
         return;
     }
 
-    const int wideLen = MultiByteToWideChar(CP_UTF8, 0, versionText.c_str(), -1, nullptr, 0);
-    std::wstring wide(wideLen > 0 ? static_cast<size_t>(wideLen) - 1 : 0, L'\0');
-    if (wideLen > 0) {
-        (void)MultiByteToWideChar(CP_UTF8, 0, versionText.c_str(), -1, &wide[0], wideLen);
+    const std::wstring wide = Utf8ToWide(versionText);
+    if (kind == UpdateNotice::Kind::Available) {
+        g_updateState = UpdateState::Downloading;
+        g_latestVersion = wide;
+        g_updateInstallerPath.clear();
+        LOG_INFO(L"Update available: %ls (current %ls), downloading in background",
+                 wide.c_str(), EDGEGLOW_VERSION_TEXT);
+        if (g_notifiedVersion != wide) {
+            g_notifiedVersion = wide;
+            wchar_t message[192] = {};
+            (void)swprintf(message, sizeof(message) / sizeof(message[0]),
+                           EdgeGlow_Text(L"发现新版本 %ls，正在后台下载更新…",
+                                         L"Version %ls available; downloading in background..."),
+                           wide.c_str());
+            ShowBalloon(hwnd,
+                        EdgeGlow_Text(L"EdgeGlow 有新版本", L"EdgeGlow update available"),
+                        message);
+        }
+        return;
     }
-    g_updateAvailable = true;
-    g_latestVersion = wide;
-    LOG_INFO(L"Update available: %ls (current %ls)", wide.c_str(), EDGEGLOW_VERSION_TEXT);
-    if (g_notifiedVersion != wide) {
-        g_notifiedVersion = wide;
-        wchar_t message[192] = {};
+    if (kind == UpdateNotice::Kind::Downloaded) {
+        g_updateState = UpdateState::Ready;
+        g_latestVersion = wide;
+        g_downloadedVersion = wide;
+        g_updateInstallerPath = path;
+        LOG_INFO(L"Update downloaded: %ls", path.c_str());
+        wchar_t message[256] = {};
         (void)swprintf(message, sizeof(message) / sizeof(message[0]),
-                       EdgeGlow_Text(L"发现新版本 %ls，点击此通知下载",
-                                     L"Version %ls available; click this notification"),
+                       EdgeGlow_Text(L"新版本 %ls 已就绪，点击此通知立即安装并重启",
+                                     L"Version %ls is ready; click this notification to install and restart"),
                        wide.c_str());
         ShowBalloon(hwnd,
-                    EdgeGlow_Text(L"EdgeGlow 有新版本", L"EdgeGlow update available"),
+                    EdgeGlow_Text(L"EdgeGlow 更新已就绪", L"EdgeGlow update ready"),
                     message);
+        return;
+    }
+    // Failed
+    g_updateState = UpdateState::Failed;
+    g_latestVersion = wide;
+    g_updateInstallerPath.clear();
+    LOG_WARN(L"Update download failed: %ls", error.c_str());
+    if (manual) {
+        ShowBalloon(hwnd,
+                    EdgeGlow_Text(L"EdgeGlow 更新", L"EdgeGlow update"),
+                    EdgeGlow_Text(L"更新下载失败，请检查网络后重试",
+                                  L"Update download failed; check your network and retry"));
     }
 }
