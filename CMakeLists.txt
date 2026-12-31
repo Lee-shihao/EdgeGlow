@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(EdgeGlow
-    VERSION 1.3.2
+    VERSION 1.3.3
     DESCRIPTION "Windows native ambient edge-glow sedentary reminder"
     LANGUAGES C CXX)
 
@@ -54,6 +54,10 @@ set_target_properties(EdgeGlow PROPERTIES
 # 确保图标/版本头文件变化时重新编译资源，避免发布包沿用旧图标。
 set_source_files_properties(src/resource.rc PROPERTIES OBJECT_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/edgeglow.ico;${CMAKE_CURRENT_SOURCE_DIR}/src/version.h")
+if(MINGW)
+    # GNU windres 默认按本地代码页解析源码，显式按 UTF-8 读取中文版本资源。
+    set_source_files_properties(src/resource.rc PROPERTIES COMPILE_FLAGS "--codepage=65001")
+endif()
 
 target_include_directories(EdgeGlow PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"

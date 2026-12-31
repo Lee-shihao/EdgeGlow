@@ -51,7 +51,7 @@ def read_version(root: Path) -> str:
     for line in header.splitlines():
         if line.strip().startswith("#define EDGEGLOW_VERSION_TEXT"):
             return line.split()[-1].strip('"L')
-    return "1.3.2"
+    return "1.3.3"
 
 
 def find_source_dll(name: str, bin_dir: Path, root: Path) -> Path | None:
@@ -116,7 +116,7 @@ def compile_setup(root: Path, payload_bin: Path, out_exe: Path,
     obj.parent.mkdir(parents=True, exist_ok=True)
 
     subprocess.run(
-        [str(windres), "-I", str(root / "installer"), "-I", str(root / "src"),
+        [str(windres), "--codepage=65001", "-I", str(root / "installer"), "-I", str(root / "src"),
          str(root / "installer" / "setup.rc"), "-O", "coff", "-o", str(res)],
         check=True,
     )
