@@ -10,11 +10,12 @@
 namespace {
 
 const wchar_t* kOverlayClassName = L"EdgeGlowOverlayWndClass";
-const int kSolidBorderWidth = 22;
+const int kSolidBorderDip = 22;
 
-struct MonitorOverlay {
+struct OverlayStrip {
     HWND hwnd = nullptr;
     RECT rect{};
+    OverlayEdge edge = OverlayEdge::Top;
     HDC hdcMem = nullptr;
     HBITMAP hBmp = nullptr;
     HBITMAP hOldBmp = nullptr;
@@ -25,6 +26,15 @@ struct MonitorOverlay {
     DWORD lastColor = 0;
     bool lastSolid = false;
     bool rendered = false;
+};
+
+struct MonitorOverlay {
+    HMONITOR monitor = nullptr;
+    RECT work{};
+    UINT dpi = 96;
+    int maxBandPx = 0;
+    OverlayStrip strips[4];
+    int stripCount = 0;
 };
 
 std::vector<MonitorOverlay> g_overlays;
@@ -42,39 +52,82 @@ void LogOverlayFailure(const wchar_t* what, DWORD error)
     }
 }
 
-void ReleaseSurface(MonitorOverlay& ov)
+typedef HRESULT(WINAPI* GetDpiForMonitorFn)(HMONITOR, int, UINT*, UINT*);
+constexpr int kMdtEffectiveDpi = 0;
+
+UINT QueryMonitorDpi(HMONITOR monitor)
 {
-    if (ov.hdcMem != nullptr) {
-        if (ov.hOldBmp != nullptr) {
-            (void)SelectObject(ov.hdcMem, ov.hOldBmp);
+    static GetDpiForMonitorFn fn = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        resolved = true;
+        HMODULE shcore = LoadLibraryW(L"Shcore.dll");
+        if (shcore != nullptr) {
+            fn = reinterpret_cast<GetDpiForMonitorFn>(
+                reinterpret_cast<void*>(GetProcAddress(shcore, "GetDpiForMonitor")));
         }
-        if (ov.hBmp != nullptr) {
-            (void)DeleteObject(ov.hBmp);
-        }
-        (void)DeleteDC(ov.hdcMem);
     }
-    ov.hdcMem = nullptr;
-    ov.hBmp = nullptr;
-    ov.hOldBmp = nullptr;
-    ov.pBits = nullptr;
-    ov.rendered = false;
-    ov.width = 0;
-    ov.height = 0;
+    if (fn != nullptr) {
+        UINT dpiX = 96;
+        UINT dpiY = 96;
+        if (SUCCEEDED(fn(monitor, kMdtEffectiveDpi, &dpiX, &dpiY)) &&
+            dpiX >= 48 && dpiX <= 480) {
+            return dpiX;
+        }
+    }
+    return 96;
 }
 
-bool EnsureSurface(MonitorOverlay& ov)
+// 将覆盖窗口置于 topmost 层中任务栏之下：既不压住任务栏，也低于后续弹出的系统通知/菜单。
+void PlaceOverlayBelowTaskbar(HWND hwnd)
 {
-    const int width = ov.rect.right - ov.rect.left;
-    const int height = ov.rect.bottom - ov.rect.top;
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (tray != nullptr && tray != hwnd &&
+        (GetWindowLongPtrW(tray, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) {
+        (void)SetWindowPos(hwnd, tray, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        return;
+    }
+    (void)SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+void ReleaseSurface(OverlayStrip& strip)
+{
+    if (strip.hdcMem != nullptr) {
+        if (strip.hOldBmp != nullptr) {
+            (void)SelectObject(strip.hdcMem, strip.hOldBmp);
+        }
+        if (strip.hBmp != nullptr) {
+            (void)DeleteObject(strip.hBmp);
+        }
+        (void)DeleteDC(strip.hdcMem);
+    }
+    strip.hdcMem = nullptr;
+    strip.hBmp = nullptr;
+    strip.hOldBmp = nullptr;
+    strip.pBits = nullptr;
+    strip.rendered = false;
+    strip.width = 0;
+    strip.height = 0;
+    strip.lastBorder = -1;
+    strip.lastColor = 0;
+    strip.lastSolid = false;
+}
+
+bool EnsureSurface(OverlayStrip& strip)
+{
+    const int width = strip.rect.right - strip.rect.left;
+    const int height = strip.rect.bottom - strip.rect.top;
     if (width <= 0 || height <= 0) {
         return false;
     }
-    if (ov.hdcMem != nullptr && ov.pBits != nullptr &&
-        ov.width == width && ov.height == height) {
+    if (strip.hdcMem != nullptr && strip.pBits != nullptr &&
+        strip.width == width && strip.height == height) {
         return true;
     }
 
-    ReleaseSurface(ov);
+    ReleaseSurface(strip);
 
     HDC hdcScreen = GetDC(nullptr);
     if (hdcScreen == nullptr) {
@@ -121,13 +174,86 @@ bool EnsureSurface(MonitorOverlay& ov)
         return false;
     }
 
-    ov.hdcMem = hdcMem;
-    ov.hBmp = hBmp;
-    ov.hOldBmp = oldBmp;
-    ov.pBits = bits;
-    ov.width = width;
-    ov.height = height;
-    LOG_DEBUG(L"Overlay surface created: %dx%d", width, height);
+    strip.hdcMem = hdcMem;
+    strip.hBmp = hBmp;
+    strip.hOldBmp = oldBmp;
+    strip.pBits = bits;
+    strip.width = width;
+    strip.height = height;
+    return true;
+}
+
+bool CreateStrip(HINSTANCE hInstance, const RECT& rect, OverlayEdge edge, OverlayStrip& strip)
+{
+    const int width = rect.right - rect.left;
+    const int height = rect.bottom - rect.top;
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    const DWORD exStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
+                          WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    HWND hwnd = CreateWindowExW(
+        exStyle, kOverlayClassName, L"EdgeGlowOverlay",
+        WS_POPUP, rect.left, rect.top, width, height,
+        nullptr, nullptr, hInstance, nullptr);
+    if (hwnd == nullptr) {
+        Log_Win32Error(LOG_LEVEL_ERROR, L"Overlay CreateWindowExW", GetLastError());
+        return false;
+    }
+    strip.hwnd = hwnd;
+    strip.rect = rect;
+    strip.edge = edge;
+    if (!EnsureSurface(strip)) {
+        LOG_ERROR(L"Overlay failed to create surface for strip %dx%d", width, height);
+        (void)DestroyWindow(hwnd);
+        strip.hwnd = nullptr;
+        return false;
+    }
+    PlaceOverlayBelowTaskbar(hwnd);
+    return true;
+}
+
+bool RenderStrip(OverlayStrip& strip, int borderPx, BYTE edgeAlpha,
+                 BYTE r, BYTE g, BYTE b, bool solid)
+{
+    if (strip.hwnd == nullptr || !EnsureSurface(strip)) {
+        return false;
+    }
+    const DWORD color = (static_cast<DWORD>(edgeAlpha) << 24) |
+                        (static_cast<DWORD>(r) << 16) |
+                        (static_cast<DWORD>(g) << 8) | b;
+    if (strip.rendered && strip.lastBorder == borderPx &&
+        strip.lastColor == color && strip.lastSolid == solid) {
+        return true;
+    }
+    if (!OverlayFillEdgeStrip(static_cast<uint32_t*>(strip.pBits),
+                              strip.width, strip.height, strip.edge,
+                              borderPx, edgeAlpha, r, g, b, solid)) {
+        return false;
+    }
+
+    HDC hdcScreen = GetDC(nullptr);
+    if (hdcScreen == nullptr) {
+        LOG_WARN(L"Overlay GetDC for UpdateLayeredWindow failed");
+        return false;
+    }
+    POINT ptSrc = {0, 0};
+    POINT ptDst = {strip.rect.left, strip.rect.top};
+    SIZE sizeWnd = {strip.width, strip.height};
+    BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    SetLastError(0);
+    const BOOL ok = UpdateLayeredWindow(strip.hwnd, hdcScreen, &ptDst, &sizeWnd,
+                                        strip.hdcMem, &ptSrc, 0, &bf, ULW_ALPHA);
+    const DWORD error = ok ? 0 : GetLastError();
+    ReleaseDC(nullptr, hdcScreen);
+    if (!ok) {
+        LogOverlayFailure(L"Overlay UpdateLayeredWindow", error);
+        return false;
+    }
+    strip.rendered = true;
+    strip.lastBorder = borderPx;
+    strip.lastColor = color;
+    strip.lastSolid = solid;
     return true;
 }
 
@@ -139,98 +265,76 @@ LRESULT CALLBACK OverlayWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+struct MonitorEnumContext {
+    HINSTANCE hInstance = nullptr;
+    int maxBandDip = kSolidBorderDip;
+};
+
 BOOL CALLBACK MonitorEnumProc(HMONITOR hMonitor, HDC, LPRECT, LPARAM dwData)
 {
-    HINSTANCE hInst = reinterpret_cast<HINSTANCE>(dwData);
+    const MonitorEnumContext* context = reinterpret_cast<const MonitorEnumContext*>(dwData);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
     if (!GetMonitorInfoW(hMonitor, &mi)) {
         Log_Win32Error(LOG_LEVEL_WARN, L"Overlay GetMonitorInfoW", GetLastError());
         return TRUE;
     }
-
-    const int width = mi.rcMonitor.right - mi.rcMonitor.left;
-    const int height = mi.rcMonitor.bottom - mi.rcMonitor.top;
-
-    const DWORD exStyle = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST |
-                          WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-    HWND hwnd = CreateWindowExW(
-        exStyle, kOverlayClassName, L"EdgeGlowOverlay",
-        WS_POPUP,
-        mi.rcMonitor.left, mi.rcMonitor.top, width, height,
-        nullptr, nullptr, hInst, nullptr);
-    if (hwnd == nullptr) {
-        Log_Win32Error(LOG_LEVEL_ERROR, L"Overlay CreateWindowExW", GetLastError());
+    const RECT work = mi.rcWork;
+    const int workW = work.right - work.left;
+    const int workH = work.bottom - work.top;
+    if (workW <= 0 || workH <= 0) {
         return TRUE;
     }
 
-    MonitorOverlay overlay;
-    overlay.hwnd = hwnd;
-    overlay.rect = mi.rcMonitor;
-    if (!EnsureSurface(overlay)) {
-        LOG_ERROR(L"Overlay failed to create surface for monitor %d,%d %dx%d",
-                  mi.rcMonitor.left, mi.rcMonitor.top, width, height);
-        (void)DestroyWindow(hwnd);
-        return TRUE;
+    const UINT dpi = QueryMonitorDpi(hMonitor);
+    const int requestedDip = std::max(context->maxBandDip, kSolidBorderDip);
+    int bandPx = MulDiv(requestedDip, static_cast<int>(dpi), 96);
+    if (bandPx < 1) {
+        bandPx = 1;
     }
-    g_overlays.push_back(overlay);
-    LOG_DEBUG(L"Overlay window created for monitor (%d,%d)-(%d,%d)",
-              mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right, mi.rcMonitor.bottom);
+    const int maxPossible = std::max(1, std::min(workW, workH) / 4);
+    if (bandPx > maxPossible) {
+        bandPx = maxPossible;
+    }
+
+    MonitorOverlay monitor{};
+    monitor.monitor = hMonitor;
+    monitor.work = work;
+    monitor.dpi = dpi;
+    monitor.maxBandPx = bandPx;
+
+    auto addStrip = [&](OverlayEdge edge, const RECT& rect) {
+        if (monitor.stripCount >= 4) {
+            return;
+        }
+        OverlayStrip strip;
+        if (CreateStrip(context->hInstance, rect, edge, strip)) {
+            monitor.strips[monitor.stripCount++] = strip;
+        }
+    };
+
+    // 只覆盖工作区（排除任务栏/停靠栏），上下条带贯通整个工作区宽度；
+    // 左右条带避开上下条带高度，避免角落叠加双倍透明度。
+    const RECT top = {work.left, work.top, work.right, work.top + bandPx};
+    const RECT bottom = {work.left, work.bottom - bandPx, work.right, work.bottom};
+    const RECT left = {work.left, work.top + bandPx, work.left + bandPx, work.bottom - bandPx};
+    const RECT right = {work.right - bandPx, work.top + bandPx, work.right, work.bottom - bandPx};
+    addStrip(OverlayEdge::Top, top);
+    addStrip(OverlayEdge::Bottom, bottom);
+    addStrip(OverlayEdge::Left, left);
+    addStrip(OverlayEdge::Right, right);
+
+    if (monitor.stripCount > 0) {
+        g_overlays.push_back(monitor);
+        LOG_DEBUG(L"Overlay strips created for monitor work area (%d,%d)-(%d,%d) dpi=%u band=%d",
+                  work.left, work.top, work.right, work.bottom, dpi, bandPx);
+    }
     return TRUE;
-}
-
-bool RenderMonitor(MonitorOverlay& ov, int borderW, BYTE edgeAlpha,
-                   BYTE r, BYTE g, BYTE b, bool solid)
-{
-    if (!EnsureSurface(ov)) {
-        return false;
-    }
-    const int w = ov.width;
-    const int h = ov.height;
-    if (w <= 0 || h <= 0) {
-        return false;
-    }
-    const DWORD color = (static_cast<DWORD>(edgeAlpha) << 24) |
-                        (static_cast<DWORD>(r) << 16) | (static_cast<DWORD>(g) << 8) | b;
-    if (ov.rendered && ov.lastBorder == borderW && ov.lastColor == color && ov.lastSolid == solid)
-        return true;
-
-    if (!OverlayFillEdgeBands(static_cast<uint32_t*>(ov.pBits), w, h, borderW,
-                              edgeAlpha, r, g, b, solid)) {
-        return false;
-    }
-
-    HDC hdcScreen = GetDC(nullptr);
-    if (hdcScreen == nullptr) {
-        LOG_WARN(L"Overlay GetDC for UpdateLayeredWindow failed");
-        return false;
-    }
-
-    POINT ptSrc = {0, 0};
-    POINT ptDst = {ov.rect.left, ov.rect.top};
-    SIZE sizeWnd = {w, h};
-    BLENDFUNCTION bf = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
-
-    SetLastError(0);
-    const BOOL ok = UpdateLayeredWindow(ov.hwnd, hdcScreen, &ptDst, &sizeWnd,
-                                        ov.hdcMem, &ptSrc, 0, &bf, ULW_ALPHA);
-    const DWORD error = ok ? 0 : GetLastError();
-    ReleaseDC(nullptr, hdcScreen);
-
-    if (!ok) {
-        LogOverlayFailure(L"Overlay UpdateLayeredWindow", error);
-        return false;
-    }
-    ov.rendered = true;
-    ov.lastBorder = borderW;
-    ov.lastColor = color;
-    ov.lastSolid = solid;
-    return true;
 }
 
 } // namespace
 
-bool Overlay_Init(HINSTANCE hInstance)
+bool Overlay_Init(HINSTANCE hInstance, int max_band_dip)
 {
     if (!g_classRegistered) {
         WNDCLASSEXW wc{};
@@ -245,16 +349,19 @@ bool Overlay_Init(HINSTANCE hInstance)
         }
         g_classRegistered = true;
     }
-    Overlay_RebuildMonitors(hInstance);
+    Overlay_RebuildMonitors(hInstance, max_band_dip);
     LOG_DEBUG(L"Overlay initialized: monitors=%d", static_cast<int>(g_overlays.size()));
     return !g_overlays.empty();
 }
 
-void Overlay_RebuildMonitors(HINSTANCE hInstance)
+void Overlay_RebuildMonitors(HINSTANCE hInstance, int max_band_dip)
 {
     Overlay_Shutdown();
+    MonitorEnumContext context;
+    context.hInstance = hInstance;
+    context.maxBandDip = max_band_dip;
     if (!EnumDisplayMonitors(nullptr, nullptr, MonitorEnumProc,
-                             reinterpret_cast<LPARAM>(hInstance))) {
+                             reinterpret_cast<LPARAM>(&context))) {
         Log_Win32Error(LOG_LEVEL_ERROR, L"Overlay EnumDisplayMonitors", GetLastError());
     }
     g_currentlyVisible = false;
@@ -263,10 +370,12 @@ void Overlay_RebuildMonitors(HINSTANCE hInstance)
 
 void Overlay_Shutdown()
 {
-    for (auto& ov : g_overlays) {
-        ReleaseSurface(ov);
-        if (ov.hwnd != nullptr) {
-            (void)DestroyWindow(ov.hwnd);
+    for (auto& monitor : g_overlays) {
+        for (int i = 0; i < monitor.stripCount; ++i) {
+            ReleaseSurface(monitor.strips[i]);
+            if (monitor.strips[i].hwnd != nullptr) {
+                (void)DestroyWindow(monitor.strips[i].hwnd);
+            }
         }
     }
     g_overlays.clear();
@@ -278,9 +387,11 @@ void Overlay_Update(bool active, float fatigue_score, float breath_phase, COLORR
 {
     if (!active) {
         if (g_currentlyVisible) {
-            for (auto& ov : g_overlays) {
-                if (ov.hwnd != nullptr) {
-                    ShowWindow(ov.hwnd, SW_HIDE);
+            for (auto& monitor : g_overlays) {
+                for (int i = 0; i < monitor.stripCount; ++i) {
+                    if (monitor.strips[i].hwnd != nullptr) {
+                        ShowWindow(monitor.strips[i].hwnd, SW_HIDE);
+                    }
                 }
             }
             g_currentlyVisible = false;
@@ -289,22 +400,24 @@ void Overlay_Update(bool active, float fatigue_score, float breath_phase, COLORR
         return;
     }
 
-    int borderW = 1;
+    int borderDip = 1;
     BYTE currentAlpha = 255;
     BYTE r = 235;
     BYTE g = 45;
     BYTE b = 45;
-
-    if (mode == OverlayRenderMode::SolidRed) {
-        borderW = kSolidBorderWidth;
+    const bool solid = (mode == OverlayRenderMode::SolidRed);
+    if (solid) {
+        borderDip = kSolidBorderDip;
         currentAlpha = 255;
         r = 235;
         g = 45;
         b = 45;
     } else {
+        const int minDip = std::max(1, min_w);
+        const int maxDip = std::max(minDip, max_w);
         const OverlayGlowParams params = OverlayComputeGlowParams(
-            fatigue_score, breath_phase, min_w, max_w, max_alpha);
-        borderW = params.border_width;
+            fatigue_score, breath_phase, minDip, maxDip, max_alpha);
+        borderDip = params.border_width;
         currentAlpha = params.alpha;
         r = GetRValue(rgb_color);
         g = GetGValue(rgb_color);
@@ -312,18 +425,26 @@ void Overlay_Update(bool active, float fatigue_score, float breath_phase, COLORR
     }
 
     bool allOk = true;
-    for (auto& ov : g_overlays) {
-        if (!RenderMonitor(ov, borderW, currentAlpha, r, g, b,
-                           mode == OverlayRenderMode::SolidRed)) {
-            allOk = false;
-        }
-        if (!g_currentlyVisible && ov.hwnd != nullptr) {
-            ShowWindow(ov.hwnd, SW_SHOWNOACTIVATE);
-            (void)SetWindowPos(ov.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    for (auto& monitor : g_overlays) {
+        int borderPx = MulDiv(borderDip, static_cast<int>(monitor.dpi), 96);
+        borderPx = std::clamp(borderPx, 1, monitor.maxBandPx);
+        for (int i = 0; i < monitor.stripCount; ++i) {
+            if (!RenderStrip(monitor.strips[i], borderPx, currentAlpha, r, g, b, solid)) {
+                allOk = false;
+            }
         }
     }
-    g_currentlyVisible = true;
+    if (!g_currentlyVisible) {
+        for (auto& monitor : g_overlays) {
+            for (int i = 0; i < monitor.stripCount; ++i) {
+                if (monitor.strips[i].hwnd != nullptr) {
+                    ShowWindow(monitor.strips[i].hwnd, SW_SHOWNOACTIVATE);
+                    PlaceOverlayBelowTaskbar(monitor.strips[i].hwnd);
+                }
+            }
+        }
+        g_currentlyVisible = true;
+    }
     g_lastRenderOk = allOk;
 }
 

@@ -179,29 +179,109 @@ TEST_CASE(OverlayMath_ReminderPolicy)
     CHECK_FALSE(OverlayShouldShowReminder(150.0f, false, false, false, false, false, true));
 }
 
-TEST_CASE(OverlayMath_ReminderEnvelope)
+TEST_CASE(OverlayMath_ShortReminderEnvelope)
 {
-    CHECK_NEAR(OverlayReminderEnvelope(0, true, false), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(1, true, false), .5f, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(2, true, false), 1, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(15, true, false), .5f, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(16, true, false), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(59.99, true, false), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(61, true, false), .5f, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(1, false, false), 1, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(16, false, false), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(7, true, true), .5f, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(8, true, true), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(61, true, true), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(-1, true, false), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(std::numeric_limits<double>::infinity(), true, false), 0, 1e-6f);
-    CHECK_NEAR(OverlayReminderEnvelope(std::numeric_limits<double>::quiet_NaN(), true, false), 0, 1e-6f);
-    for (int i=0; i<12000; ++i) {
-        const double time=i*.01;
-        const float value=OverlayReminderEnvelope(time,true,false);
-        CHECK_TRUE(value>=0 && value<=1);
-        CHECK_NEAR(value,OverlayReminderEnvelope(time+60,true,false),1e-4f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(0), 0, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(1), .5f, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(2), 1, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(6), 1, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(7), .5f, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(8), 0, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(9), 0, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(-1), 0, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(std::numeric_limits<double>::infinity()), 0, 1e-6f);
+    CHECK_NEAR(OverlayShortReminderEnvelope(std::numeric_limits<double>::quiet_NaN()), 0, 1e-6f);
+}
+
+TEST_CASE(OverlayMath_WorkReminderEnvelope)
+{
+    // 第一波：0.45 基线 + 2 秒周期脉冲（0..6 秒），0.8 级别；6..18 秒维持，18..20 秒淡出。
+    CHECK_NEAR(OverlayWorkReminderEnvelope(0), .36f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(1), .8f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(2), .36f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(3), .8f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(6), .36f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(10), .36f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(19), .18f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(20), 0, 1e-6f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(119.9), 0, 1e-5f);
+    // 第二波（120..140）：级别提升到 0.9。
+    CHECK_NEAR(OverlayWorkReminderEnvelope(121), .9f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(130), .405f, 1e-5f);
+    // 第三波及之后：级别封顶 1.0，并按 120 秒周期重复。
+    CHECK_NEAR(OverlayWorkReminderEnvelope(241), 1, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(250), .45f, 1e-5f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(260), 0, 1e-6f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(-1), 0, 1e-6f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(std::numeric_limits<double>::infinity()), 0, 1e-6f);
+    CHECK_NEAR(OverlayWorkReminderEnvelope(std::numeric_limits<double>::quiet_NaN()), 0, 1e-6f);
+
+    for (int i = 0; i < 12000; ++i) {
+        const double time = i * 0.01;
+        const float value = OverlayWorkReminderEnvelope(time);
+        CHECK_TRUE(value >= 0.0f && value <= 1.0f);
     }
+    for (int i = 24000; i < 30000; ++i) {
+        const double time = i * 0.01;
+        CHECK_NEAR(OverlayWorkReminderEnvelope(time),
+                   OverlayWorkReminderEnvelope(time + 120.0), 1e-4f);
+    }
+}
+
+TEST_CASE(OverlayMath_FillEdgeStrip_DirectionsAndFalloff)
+{
+    // 顶部条带：线性衰减，行外保持透明。
+    const int w = 8;
+    const int h = 5;
+    std::vector<uint32_t> top(static_cast<size_t>(w) * h, 0xFFFFFFFFu);
+    CHECK_TRUE(OverlayFillEdgeStrip(top.data(), w, h, OverlayEdge::Top, 3, 120, 10, 20, 30, false));
+    CHECK_EQ(top[0 * w + 3], OverlayPremultiplyPixel(10, 20, 30, 120));
+    CHECK_EQ(top[1 * w + 3], OverlayPremultiplyPixel(10, 20, 30, 80));
+    CHECK_EQ(top[2 * w + 3], OverlayPremultiplyPixel(10, 20, 30, 40));
+    CHECK_EQ(top[3 * w + 3], 0u);
+    CHECK_EQ(top[4 * w + 7], 0u);
+
+    // 底部条带：从底边向上衰减。
+    std::vector<uint32_t> bottom(static_cast<size_t>(w) * h, 0u);
+    CHECK_TRUE(OverlayFillEdgeStrip(bottom.data(), w, h, OverlayEdge::Bottom, 2, 120, 10, 20, 30, false));
+    CHECK_EQ(bottom[4 * w + 0], OverlayPremultiplyPixel(10, 20, 30, 120));
+    CHECK_EQ(bottom[3 * w + 7], OverlayPremultiplyPixel(10, 20, 30, 60));
+    CHECK_EQ(bottom[2 * w + 3], 0u);
+
+    // 左右条带：沿水平方向衰减。
+    const int sw = 6;
+    const int sh = 4;
+    std::vector<uint32_t> left(static_cast<size_t>(sw) * sh, 0u);
+    CHECK_TRUE(OverlayFillEdgeStrip(left.data(), sw, sh, OverlayEdge::Left, 2, 120, 10, 20, 30, false));
+    for (int y = 0; y < sh; ++y) {
+        CHECK_EQ(left[y * sw + 0], OverlayPremultiplyPixel(10, 20, 30, 120));
+        CHECK_EQ(left[y * sw + 1], OverlayPremultiplyPixel(10, 20, 30, 60));
+        CHECK_EQ(left[y * sw + 2], 0u);
+    }
+    std::vector<uint32_t> right(static_cast<size_t>(sw) * sh, 0u);
+    CHECK_TRUE(OverlayFillEdgeStrip(right.data(), sw, sh, OverlayEdge::Right, 2, 120, 10, 20, 30, false));
+    for (int y = 0; y < sh; ++y) {
+        CHECK_EQ(right[y * sw + 5], OverlayPremultiplyPixel(10, 20, 30, 120));
+        CHECK_EQ(right[y * sw + 4], OverlayPremultiplyPixel(10, 20, 30, 60));
+        CHECK_EQ(right[y * sw + 3], 0u);
+    }
+
+    // 固定纯色模式：整个条带填充不透明纯色。
+    std::vector<uint32_t> solid(static_cast<size_t>(w) * h, 0u);
+    CHECK_TRUE(OverlayFillEdgeStrip(solid.data(), w, h, OverlayEdge::Top, 2, 50, 10, 20, 30, true));
+    const uint32_t solidPixel = OverlayPremultiplyPixel(10, 20, 30, 255);
+    CHECK_EQ(solid[0 * w + 0], solidPixel);
+    CHECK_EQ(solid[1 * w + 7], solidPixel);
+    CHECK_EQ(solid[2 * w + 0], 0u);
+
+    // 非法输入与边界夹取。
+    uint32_t pixel = 0x12345678u;
+    CHECK_FALSE(OverlayFillEdgeStrip(nullptr, 4, 4, OverlayEdge::Top, 2, 255, 1, 2, 3, false));
+    CHECK_FALSE(OverlayFillEdgeStrip(&pixel, 0, 4, OverlayEdge::Top, 2, 255, 1, 2, 3, false));
+    CHECK_FALSE(OverlayFillEdgeStrip(&pixel, 4, 0, OverlayEdge::Left, 2, 255, 1, 2, 3, false));
+    pixel = 0x12345678u;
+    CHECK_TRUE(OverlayFillEdgeStrip(&pixel, 1, 1, OverlayEdge::Top, 0, 0, 1, 2, 3, false));
+    CHECK_EQ(pixel, 0u);
 }
 
 TEST_CASE(OverlayMath_SlowBreathing)

@@ -60,22 +60,23 @@ Worker Thread（数据面）                       Main UI Thread（控制面）
 
 ## 3. 提醒与渲染
 
-- **工作休息提醒**：`work_load >= 100` 且未暂停、在画面内且非离席/系统挂起/全屏时显示；每 60 秒一个周期，前 16 秒可见（8 秒呼吸 ×2 轮，首尾 2 秒平滑淡入淡出），其余约 44 秒静默；`Motion=0` 或系统关闭动画时取消呼吸运动但保留显示/静默间隔。
-- **姿态短提示**：不良姿态持续 30 秒或检测到低活动时触发，显示 8 秒，冷却 10 分钟（`src/reminder_policy.h`）。
+- **工作休息提醒**：`work_load >= 100` 且未暂停、在位且非离席/系统挂起/全屏时显示。采用波次包络：每 20 秒一波，前 6 秒为 3 次 2 秒脉冲（0.45→1.0 基线/峰值），随后维持弱光并在最后 2 秒淡出；波间隔 100 秒（周期 120 秒），连续未解除时波次强度逐级提升 0.8/0.9/1.0。只保留这一种默认识别/提醒策略，不弹托盘气泡、不提供静态/动态切换。
+- **姿态短提示**：不良姿态持续 30 秒或检测到低活动时触发，显示 8 秒（2 秒平滑淡入/淡出），冷却 10 分钟（`src/reminder_policy.h`）。
 - **渲染**（`src/overlay_win32.cpp`、`src/overlay_math.cpp`）：
-  - 每台显示器一个 `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` 窗口，`UpdateLayeredWindow` 提交预乘 Alpha 边缘渐变；
-  - 默认颜色 `#E88977`（可选 `#D9AD65`、`#6BBDB4`），宽度 12–28 px，峰值透明度 120；相同参数不重复上传像素；
-  - 全屏独占/演示/忙碌时经 `SHQueryUserNotificationState` 抑制提醒。
+  - 每台显示器按 `rcWork`（排除任务栏/停靠栏）拆成上/下/左/右四个条带窗口，`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`，`UpdateLayeredWindow` 仅提交条带区域；左右条带避开上下条带高度防止角落叠加；
+  - 窗口位于 topmost 层中任务栏之下（`SetWindowPos(..., trayHwnd, ...)`），显示时不重复置顶到任务栏/其他弹出窗口之上；工作区变化（`WM_SETTINGCHANGE` 的 `SPI_SETWORKAREA`）或 `WM_DISPLAYCHANGE` 时重建条带；
+  - 默认颜色 `#E88977`（可选 `#D9AD65`、`#6BBDB4`），宽度 16–36 DIP（按每台显示器 `GetDpiForMonitor` 换算为物理像素），峰值透明度 170；边缘带线性衰减；相同渲染参数不重复上传像素；
+  - 覆盖层可见期间也每 500ms 检查全屏：`SHQueryUserNotificationState` 返回 D3D 全屏/演示模式，或 `QUNS_BUSY` 且前台窗口覆盖整块显示器时立即抑制；`QUNS_BUSY` 不再盲信，避免覆盖层自抑制。
 - **暂停/抑制**：托盘手动暂停（30 分钟，`EG_CMD_PAUSE_30/60` 保留）；会议占用 `PAUSED_MEETING`；锁屏/休眠期间挂起采样；全屏抑制。
 - **锁屏/唤醒恢复**：`WM_WTSSESSION_CHANGE` / `WM_POWERBROADCAST` 记录起止时间；若时长 ≥ 600 秒，调用 `RequestFatigueReset` 同步清零展示负荷/提醒并请求 FSM 重置，避免解锁瞬间用旧 `reminder_active` 闪光晕；否则仅恢复采样。
 
 ## 4. 界面、托盘与配置
 
-- **状态面板**（`src/status_window.cpp`）：680×860 基准布局，1 秒刷新；显示估计剩余时间/状态/采样信息、操作按钮、今日统计、节律设置（工作/休息分钟数 +/− 步进，默认 50/10）、提醒设置（颜色/静态）和最近记录（16 条，只读多行编辑框，内容不变不重绘；自绘深色滚动条替代系统滚动条，支持滚轮、拖动、翻页）。
+- **状态面板**（`src/status_window.cpp`）：680×860 基准布局，1 秒刷新；显示估计剩余时间/状态/采样信息、操作按钮、今日统计、节律设置（工作/休息分钟数 +/− 步进，默认 50/10）、提醒设置（颜色）和最近记录（16 条，只读多行编辑框，内容不变不重绘；自绘深色滚动条替代系统滚动条，支持滚轮、拖动、翻页）。
 - **托盘菜单**（`src/tray_win32.cpp`、`src/tray_menu.cpp`）：打开面板、暂停/恢复、校准、重置负荷、开机自启、自动检查更新（开关）、检查更新 / 正在下载更新 / 安装更新并重启 / 重试下载、打开发布页面、支持捐赠、关注项目、退出；深色自绘菜单，失败回退系统菜单。托盘气泡通知更新状态（发现→下载中→已就绪可点击安装）。
 - **配置**（`src/config.c`）：优先 exe 同级 `edgeglow.ini`，写入失败回退 `%LOCALAPPDATA%\EdgeGlow\edgeglow.ini`。
   - `[General]`：`SampleIntervalSec=5`（1–30）、`LogLevel=2`（0 TRACE–4 ERROR）、`WorkDurationMin=50`（5–240）、`RestDurationMin=10`（5–120）、`AutoCheckUpdate=0`
-  - `[Overlay]`：`GlowColorRGB=15239543`（0xE88977）、`MinWidthPx=12`、`MaxWidthPx=28`、`MaxAlpha=120`、`Motion=1`
+  - `[Overlay]`：`GlowColorRGB=15239543`（0xE88977）、`MinWidthPx=16`、`MaxWidthPx=36`、`MaxAlpha=170`（宽度单位为 96 DPI 逻辑像素/DIP）
   - `[Calibration]`：`HasBaseline`、`BaseShoulderWidth`、`BaseNeckDy`、`AspectRatio`、`GeometryVersion=2`
 - **持久化**：`%LOCALAPPDATA%\EdgeGlow\fatigue-state.bin`（魔术字 + CRC32，记录保存时间，启动时按离线时长做恢复衰减）与 `work-stats.bin`（v2，CRC32，兼容 v1）；原子写入（临时文件替换）。
 - **日志**：`%LOCALAPPDATA%\EdgeGlow\logs\edgeglow-YYYYMMDD.log` 按日滚动，单文件默认 8 MiB 轮转；DEBUG/TRACE 级别额外把 192×192 判定帧以 PPM 保存到 `logs\presence\`（滚动最多 200 帧），切回 INFO 停止。
@@ -98,7 +99,7 @@ Worker Thread（数据面）                       Main UI Thread（控制面）
 
 ## 7. 测试与验证
 
-- 单元测试：`EdgeGlowTests`（`tests/`），覆盖在位二值判定、姿态几何、校准会话、状态机确认/边界/长缺口、提醒迟滞、统计持久化、配置回退、日志、诊断、图像转换、光晕参数、更新版本解析等；当前 88/88 通过。
+- 单元测试：`EdgeGlowTests`（`tests/`），覆盖在位二值判定、姿态几何、校准会话、状态机确认/边界/长缺口、提醒迟滞、统计持久化、配置回退、日志、诊断、图像转换、光晕参数、更新版本解析等；当前 90/90 通过。
 - 构建与测试命令（MinGW 示例）：
 
 ```powershell

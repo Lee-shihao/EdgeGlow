@@ -30,7 +30,6 @@ const int kBaseW = 680;
 const int kBaseH = 860;
 const UINT kPauseToggleCommand = 0xFFFFu;
 const UINT kColorBaseCommand = 0xFFF0u;
-const UINT kMotionCommand = 0xFFF3u;
 const UINT kRhythmWorkMinusCommand = 0xFFF4u;
 const UINT kRhythmWorkPlusCommand = 0xFFF5u;
 const UINT kRhythmRestMinusCommand = 0xFFF6u;
@@ -42,8 +41,7 @@ const int kGlowColors[] = {0xE88977, 0xD9AD65, 0x6BBDB4};
 const int kHitChipBase = 4;
 const int kHitClose = 10;
 const int kHitColorBase = kHitClose + 1;
-const int kHitMotion = kHitColorBase + 3;
-const int kHitWorkMinus = kHitMotion + 1;
+const int kHitWorkMinus = kHitColorBase + 3;
 const int kHitWorkPlus = kHitWorkMinus + 1;
 const int kHitRestMinus = kHitWorkPlus + 1;
 const int kHitRestPlus = kHitRestMinus + 1;
@@ -112,7 +110,6 @@ struct PanelLayout {
     RectF rhythmHint;
     RectF reminderTitle;
     RectF swatches[3];
-    RectF motionButton;
     RectF chips[kChipCount];
     RectF statsTitle;
     RectF statsCards[3];
@@ -398,7 +395,6 @@ void BuildLayout(int width, int height)
     g_layout.reminderTitle = RectF(m, SF(590), SF(90), SF(32));
     for (int i=0; i<3; ++i)
         g_layout.swatches[i] = RectF(m+SF(96+i*48), SF(590), SF(36), SF(32));
-    g_layout.motionButton = RectF(width-m-SF(230), SF(590), SF(230), SF(32));
     g_layout.logTitle = row(640, 24);
     g_layout.logArea = row(674, 116);
     g_layout.logScroll = RectF(g_layout.logArea.X + g_layout.logArea.Width - SF(10),
@@ -415,7 +411,6 @@ void BuildLayout(int width, int height)
     g_hits.push_back({HitKind::Close, ToRect(g_layout.closeButton), 0});
     for (int i=0; i<3; ++i)
         g_hits.push_back({HitKind::Command, ToRect(g_layout.swatches[i]), kColorBaseCommand+static_cast<UINT>(i)});
-    g_hits.push_back({HitKind::Command, ToRect(g_layout.motionButton), kMotionCommand});
     {
         const float stepW = SF(30);
         g_hits.push_back({HitKind::Command,
@@ -747,13 +742,6 @@ void Render(Graphics& g, int width, int height)
             g.DrawLine(&check,r.X+SF(16),r.Y+SF(19),r.X+SF(23),r.Y+SF(12));
         }
     }
-    BOOL animations=TRUE;
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);
-    const wchar_t* motionText=!animations?EdgeGlow_Text(L"静态提醒 · 跟随系统",L"Static glow · system setting"):
-        Config_Get()->glow_motion?EdgeGlow_Text(L"缓慢呼吸  ·  点击切换",L"Slow pulse · click to switch"):
-                                 EdgeGlow_Text(L"静态提醒  ·  点击切换",L"Static glow · click to switch");
-    FillRoundRect(g,g_layout.motionButton,SF(9),g_hoverIndex==kHitMotion?kColorCardHover:kColorCard);
-    DrawTextRect(g,motionText,g_layout.motionButton,*g_fonts.small,kColorTextPrimary,StringAlignmentCenter,StringAlignmentCenter);
     DrawTextRect(g,EdgeGlow_Text(L"记录",L"Log"),g_layout.logTitle,*g_fonts.section,kColorTextPrimary);
     DrawTextRect(g,EdgeGlow_Text(L"可选择复制 · 滚动查看",L"Select to copy · Scroll for more"),g_layout.logTitle,*g_fonts.log,kColorTextMuted,StringAlignmentFar);
     FillRoundRect(g,g_layout.logArea,SF(10),Color(255,22,28,37));
@@ -878,17 +866,16 @@ void HandleHit(int index)
         ShowWindow(g_hwnd, SW_HIDE);
         return;
     }
-    if (hit.kind == HitKind::Command && (hit.command==kMotionCommand || (hit.command>=kColorBaseCommand && hit.command<kColorBaseCommand+3))) {
-        const auto* config=Config_Get();
-        const bool motion=hit.command==kMotionCommand ? !config->glow_motion : config->glow_motion;
-        const int color=hit.command==kMotionCommand ? config->glow_color_rgb : kGlowColors[hit.command-kColorBaseCommand];
-        if (Config_SaveGlow(color,motion)) {
-            LOG_INFO(L"%ls", EdgeGlow_Text(L"提醒外观已更新",L"Glow appearance updated"));
-            PostMessageW(g_commandTarget,EG_OVERLAY_REFRESH_MESSAGE,0,0);
+    if (hit.kind == HitKind::Command &&
+        hit.command >= kColorBaseCommand && hit.command < kColorBaseCommand + 3) {
+        const int color = kGlowColors[hit.command - kColorBaseCommand];
+        if (Config_SaveGlow(color)) {
+            LOG_INFO(L"%ls", EdgeGlow_Text(L"提醒外观已更新", L"Glow appearance updated"));
+            PostMessageW(g_commandTarget, EG_OVERLAY_REFRESH_MESSAGE, 0, 0);
         } else {
-            LOG_WARN(L"%ls", EdgeGlow_Text(L"提醒设置保存失败",L"Could not save glow settings"));
+            LOG_WARN(L"%ls", EdgeGlow_Text(L"提醒设置保存失败", L"Could not save glow settings"));
         }
-        InvalidateRect(g_hwnd,nullptr,FALSE);
+        InvalidateRect(g_hwnd, nullptr, FALSE);
         return;
     }
     if (hit.kind == HitKind::Command &&

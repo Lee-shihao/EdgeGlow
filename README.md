@@ -13,7 +13,7 @@ EdgeGlow is a Windows desktop app that helps users reduce prolonged sitting and 
 
 - Local posture detection with MoveNet Lightning
 - 50-minute work / 10-minute rest reminder cycle
-- Multi-monitor edge glow with three colors, a static option, and fullscreen protection
+- Multi-monitor edge glow with three colors and fullscreen protection
 - Posture calibration and live pose preview
 - Dark native Windows interface
 - Daily work and rest statistics

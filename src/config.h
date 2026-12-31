@@ -23,10 +23,9 @@ typedef struct EdgeGlowConfig {
     int   rest_duration_min;    // 休息节律（分钟），默认 10
 
     int   glow_color_rgb;       // 0x00RRGGBB，默认 0x00E88977
-    int   min_width_px;         // 初始光晕宽度，默认 12
-    int   max_width_px;         // 最大光晕宽度，默认 28
-    int   max_alpha;            // 呼吸峰值透明度，默认 120
-    bool  glow_motion;          // false: 静态提示，避免持续动态刺激
+    int   min_width_px;         // 初始光晕带宽（96 DPI 逻辑像素/DIP），默认 16
+    int   max_width_px;         // 最大光晕带宽（96 DPI 逻辑像素/DIP），默认 36
+    int   max_alpha;            // 提示峰值透明度，默认 170
     bool  auto_check_update;    // 自动检查 GitHub 新版本，默认关闭
 
     bool  has_baseline;
@@ -52,7 +51,7 @@ bool Config_WriteBaseline(float shoulder_width, float neck_dy, float aspect_rati
 
 // 持久化日志级别。
 bool Config_SaveLogLevel(int log_level);
-bool Config_SaveGlow(int color_rgb, bool motion);
+bool Config_SaveGlow(int color_rgb);
 bool Config_SaveAutoCheckUpdate(bool enabled);
 // 持久化工作/休息节律（分钟）；越界值会被夹取到允许范围。
 bool Config_SaveRhythm(int work_min, int rest_min);

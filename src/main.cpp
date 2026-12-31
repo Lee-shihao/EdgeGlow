@@ -95,7 +95,6 @@ UINT_PTR g_animationTimerId = 0;
 ULONG_PTR g_gdiplusToken = 0;
 alignas(32) uint8_t g_frame_rgb[192 * 192 * 3] = {};
 bool g_overlayAvailable = false;
-BOOL g_systemAnimations = TRUE;
 ULONGLONG g_lastFullscreenLogTick = 0;
 
 void SetLastErrorTelemetry(SharedState* state, unsigned long code, const wchar_t* message)
@@ -400,8 +399,59 @@ unsigned __stdcall WorkerThread(void* parameter)
     return 0;
 }
 
+bool ForegroundWindowCoversMonitor()
+{
+    HWND foreground = GetForegroundWindow();
+    if (foreground == nullptr) {
+        return false;
+    }
+    DWORD pid = 0;
+    (void)GetWindowThreadProcessId(foreground, &pid);
+    if (pid == GetCurrentProcessId()) {
+        return false;
+    }
+    wchar_t className[64] = {};
+    if (GetClassNameW(foreground, className, 64) > 0) {
+        if (wcscmp(className, L"Progman") == 0 || wcscmp(className, L"WorkerW") == 0 ||
+            wcscmp(className, L"Shell_TrayWnd") == 0 ||
+            wcscmp(className, L"Shell_SecondaryTrayWnd") == 0) {
+            return false;
+        }
+    }
+    RECT windowRect{};
+    if (!GetWindowRect(foreground, &windowRect)) {
+        return false;
+    }
+    const HMONITOR monitor = MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (monitor == nullptr || !GetMonitorInfoW(monitor, &info)) {
+        return false;
+    }
+    return windowRect.left <= info.rcMonitor.left && windowRect.top <= info.rcMonitor.top &&
+           windowRect.right >= info.rcMonitor.right && windowRect.bottom >= info.rcMonitor.bottom;
+}
+
+bool QueryFullscreenSuppressed()
+{
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_NOT_PRESENT;
+    if (FAILED(SHQueryUserNotificationState(&state))) {
+        return false;
+    }
+    if (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE) {
+        return true;
+    }
+    // QUNS_BUSY 也可能由我们自己的覆盖层触发；只有前台窗口确实覆盖整个显示器时才抑制，
+    // 这样既能在覆盖层可见期间发现新的全屏应用，也不会形成自抑制循环。
+    if (state == QUNS_BUSY) {
+        return ForegroundWindowCoversMonitor();
+    }
+    return false;
+}
+
 void UpdateOverlayFrame()
 {
+    const ULONGLONG now = GetTickCount64();
     const float score = g_state.reset_request.load() ? 0.0f : g_state.fatigue_score.load();
     const bool preview = g_state.test_glow_active.load();
     const bool solid = g_state.test_solid_active.load();
@@ -412,37 +462,30 @@ void UpdateOverlayFrame()
     const bool meetingBusy = (currentAppState == AppState::PAUSED_MEETING);
     const bool awayResting = (currentAppState == AppState::AWAY_RESTING);
     const bool reminderActive = g_state.reminder_active.load();
-    const bool overlayVisible = Overlay_IsVisible();
-    bool fullscreenBlocked = false;
-
-    // 提醒带迟滞：由 WorkLoadEngine 的 reminder_active 决定触发/解除，
-    // 不因每次采样重新计算，也不因离席恢复中短暂停顿而闪灭。
-    const bool postureReminder = g_state.posture_reminder_until_ms.load() > GetTickCount64();
+    const bool postureReminderActive = g_state.posture_reminder_until_ms.load() > now;
     const bool observedPresent = currentAppState == AppState::NORMAL_WORK ||
         currentAppState == AppState::SLOUCHING || currentAppState == AppState::LOW_ACTIVITY;
-    const bool wantReminder = (reminderActive || postureReminder) && observedPresent &&
-                              !awayResting && !userPaused && !systemSuspended;
-    const float scoreForGlow = score < 100.0f ? 100.0f : score;
+    const bool baseWanted = (reminderActive || postureReminderActive) && observedPresent &&
+                            !awayResting && !userPaused && !systemSuspended && !meetingBusy;
 
-    // Only query when hidden: once our fullscreen layered windows are visible,
-    // SHQueryUserNotificationState can report QUNS_BUSY for our own overlay and
-    // would otherwise hide it immediately in a feedback loop.
-    if (!isTest && wantReminder && !meetingBusy && !overlayVisible && g_overlayAvailable) {
-        QUERY_USER_NOTIFICATION_STATE notificationState = QUNS_NOT_PRESENT;
-        if (SUCCEEDED(SHQueryUserNotificationState(&notificationState))) {
-            if (notificationState == QUNS_RUNNING_D3D_FULL_SCREEN ||
-                notificationState == QUNS_PRESENTATION_MODE ||
-                notificationState == QUNS_BUSY) {
-                fullscreenBlocked = true;
-                const ULONGLONG now = GetTickCount64();
-                if (now - g_lastFullscreenLogTick >= kFullscreenLogIntervalMs) {
-                    g_lastFullscreenLogTick = now;
-                    LOG_INFO(L"Overlay suppressed by fullscreen state: %d",
-                             static_cast<int>(notificationState));
-                }
+    bool fullscreenBlocked = false;
+    if (!isTest && baseWanted && g_overlayAvailable) {
+        static ULONGLONG lastCheckTick = 0;
+        static bool cachedBlocked = false;
+        if (now - lastCheckTick >= 500) {
+            lastCheckTick = now;
+            cachedBlocked = QueryFullscreenSuppressed();
+            if (cachedBlocked && now - g_lastFullscreenLogTick >= kFullscreenLogIntervalMs) {
+                g_lastFullscreenLogTick = now;
+                LOG_INFO(L"Overlay suppressed by foreground fullscreen");
             }
         }
+        fullscreenBlocked = cachedBlocked;
     }
+
+    const bool wantWork = !isTest && reminderActive && baseWanted && !fullscreenBlocked;
+    const bool wantPosture = !isTest && postureReminderActive && baseWanted && !fullscreenBlocked;
+    const bool wantReminder = wantWork || wantPosture;
 
     // 提醒带迟滞：由 WorkLoadEngine 的 reminder_active 决定触发/解除。
     // 传入虚高分数让 OverlayShouldShowReminder 只负责测试模式/暂停/全屏等开关，
@@ -450,18 +493,47 @@ void UpdateOverlayFrame()
     const bool eligible = OverlayShouldShowReminder(
         wantReminder ? 100.0f : 0.0f, preview, solid,
         userPaused, systemSuspended, meetingBusy, fullscreenBlocked);
-    static bool wasEligible = false;
-    static bool wasTest = false;
-    static ULONGLONG started = 0;
-    const ULONGLONG now = GetTickCount64();
-    if (eligible && (!wasEligible || isTest != wasTest)) started = now;
-    wasEligible = eligible;
-    wasTest = isTest;
-    const ULONGLONG effectStart = preview ? g_state.test_glow_started_ms.load() : started;
-    const double elapsed = static_cast<double>(now - effectStart) / 1000.0;
+    const float scoreForGlow = score < 100.0f ? 100.0f : score;
     const EdgeGlowConfig* config = Config_Get();
-    const bool motion = config->glow_motion && g_systemAnimations;
-    const float envelope = solid ? 1.0f : OverlayReminderEnvelope(elapsed, motion, isTest || !reminderActive);
+
+    static bool workEpisodeActive = false;
+    static ULONGLONG workEpisodeStart = 0;
+    if (wantWork) {
+        if (!workEpisodeActive) {
+            workEpisodeActive = true;
+            workEpisodeStart = now;
+        }
+    } else {
+        workEpisodeActive = false;
+    }
+    const double workElapsed = workEpisodeActive
+        ? static_cast<double>(now - workEpisodeStart) / 1000.0 : 0.0;
+
+    double envelope = 0.0;
+    if (solid) {
+        envelope = 1.0;
+    } else if (preview) {
+        const ULONGLONG glowStart = g_state.test_glow_started_ms.load();
+        const double previewElapsed = now >= glowStart
+            ? static_cast<double>(now - glowStart) / 1000.0 : 0.0;
+        envelope = OverlayShortReminderEnvelope(previewElapsed);
+    } else {
+        const double workEnvelope = wantWork
+            ? OverlayWorkReminderEnvelope(workElapsed) : 0.0;
+        double postureEnvelope = 0.0;
+        if (wantPosture) {
+            const ULONGLONG until = g_state.posture_reminder_until_ms.load();
+            const double remaining = until > now
+                ? static_cast<double>(until - now) / 1000.0 : 0.0;
+            const double shortElapsed = std::max(
+                0.0, static_cast<double>(EG_GLOW_PREVIEW_MS) / 1000.0 - remaining);
+            postureEnvelope = OverlayShortReminderEnvelope(shortElapsed);
+        }
+        envelope = std::max(workEnvelope, postureEnvelope);
+    }
+    if (!eligible) {
+        envelope = 0.0;
+    }
     const bool active = eligible && envelope > 0.001f;
     const bool suppressed = fullscreenBlocked;
 
@@ -497,16 +569,16 @@ void UpdateOverlayFrame()
                  static_cast<unsigned long long>(g_animationTimerId));
     }
 
-    (void)SetTimer(g_hwnd, kAnimationTimer, motion ? 50 : 500, nullptr);
-    const float breath = motion ? OverlayBreathPhase(elapsed) : 0.55f;
+    (void)SetTimer(g_hwnd, kAnimationTimer, 50, nullptr);
     const int rgb = config->glow_color_rgb;
     const COLORREF color = RGB((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
 
     const bool wasVisible = Overlay_IsVisible();
     const ULONGLONG start = GetTickCount64();
-    Overlay_Update(true, scoreForGlow, breath, color,
+    // 新包络已包含脉冲/淡入淡出；breath_phase 传 1.0，透明度由 envelope 直接控制。
+    Overlay_Update(true, scoreForGlow, 1.0f, color,
                    config->min_width_px, config->max_width_px,
-                   static_cast<int>(config->max_alpha * envelope),
+                   static_cast<int>(static_cast<float>(config->max_alpha) * envelope + 0.5f),
                    solid ? OverlayRenderMode::SolidRed : OverlayRenderMode::Normal);
     const float renderMs = static_cast<float>(GetTickCount64() - start);
     if (!wasVisible) {
@@ -558,11 +630,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case WM_POWERBROADCAST:
         return Tray_OnPowerBroadcast(hwnd, wParam, &g_state);
     case WM_SETTINGCHANGE:
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &g_systemAnimations, 0);
+        if (wParam == SPI_SETWORKAREA) {
+            LOG_INFO(L"Work area changed; rebuilding overlay monitors");
+            Overlay_RebuildMonitors(g_hinstance, Config_Get()->max_width_px);
+            g_overlayAvailable = Overlay_GetMonitorCount() > 0;
+            UpdateOverlayFrame();
+        }
         return 0;
     case WM_DISPLAYCHANGE:
         LOG_INFO(L"WM_DISPLAYCHANGE received; rebuilding overlay monitors");
-        Overlay_RebuildMonitors(g_hinstance);
+        Overlay_RebuildMonitors(g_hinstance, Config_Get()->max_width_px);
         g_overlayAvailable = Overlay_GetMonitorCount() > 0;
         UpdateOverlayFrame();
         return 0;
@@ -639,7 +716,6 @@ int EdgeGlowMain(HINSTANCE hInstance)
     }
 
     EnableDpiAwareness();
-    SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &g_systemAnimations, 0);
 
     HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     bool comInitialized = SUCCEEDED(comResult);
@@ -702,7 +778,7 @@ int EdgeGlowMain(HINSTANCE hInstance)
         PreviewWindow_Show();
     }
 
-    g_overlayAvailable = Overlay_Init(hInstance);
+    g_overlayAvailable = Overlay_Init(hInstance, Config_Get()->max_width_px);
     if (!g_overlayAvailable) {
         LOG_ERROR(L"Overlay initialization failed (monitors=%d); glow will not be shown",
                   Overlay_GetMonitorCount());
