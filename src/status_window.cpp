@@ -1142,6 +1142,19 @@ LRESULT CALLBACK StatusWndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lP
         return HTCLIENT;
     }
 
+    case WM_SYSCOMMAND: {
+        const WPARAM command = wParam & 0xFFF0;
+        if (command == SC_MINIMIZE) {
+            ShowWindow(hwnd, SW_MINIMIZE);
+            return 0;
+        }
+        if (command == SC_RESTORE) {
+            ShowWindow(hwnd, SW_RESTORE);
+            return 0;
+        }
+        break;
+    }
+
     case WM_CLOSE:
         ShowWindow(hwnd, SW_HIDE);
         return 0;
@@ -1223,7 +1236,7 @@ bool StatusWindow_Init(HINSTANCE hInstance, SharedState* state, HWND commandTarg
     g_hwnd = CreateWindowExW(WS_EX_APPWINDOW, kStatusClass,
                              EdgeGlow_Text(L"EdgeGlow 状态",
                                            L"EdgeGlow Status"),
-                             WS_POPUP | WS_CLIPCHILDREN, x, y, width, height,
+                             WS_POPUP | WS_CLIPCHILDREN | WS_MINIMIZEBOX, x, y, width, height,
                              nullptr, nullptr, hInstance, nullptr);
     if (g_hwnd == nullptr) {
         LOG_ERROR(L"StatusWindow: CreateWindowExW failed");
@@ -1259,7 +1272,11 @@ void StatusWindow_Show()
     if (g_hwnd == nullptr) {
         return;
     }
-    ShowWindow(g_hwnd, SW_SHOW);
+    if (IsIconic(g_hwnd)) {
+        ShowWindow(g_hwnd, SW_RESTORE);
+    } else {
+        ShowWindow(g_hwnd, SW_SHOW);
+    }
     SetForegroundWindow(g_hwnd);
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
